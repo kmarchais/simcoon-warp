@@ -22,11 +22,13 @@ def test_chaboche_requires_a_full_state_for_each_point() -> None:
         20.0,
     ])
     strain = np.zeros((6, 2))
-    with patch("warp.array", side_effect=AssertionError("premature device allocation")):
-        with pytest.raises(ValueError, match="state_old"):
-            epcha_trial(
-                parameters, strain, strain, strain, np.zeros((33, 1)), np.zeros((4, 2))
-            )
+    with (
+        patch("warp.array", side_effect=AssertionError("premature device allocation")),
+        pytest.raises(ValueError, match="state_old"),
+    ):
+        epcha_trial(
+            parameters, strain, strain, strain, np.zeros((33, 1)), np.zeros((4, 2))
+        )
 
 
 def test_neo_hookean_requires_matching_gradients_and_work() -> None:

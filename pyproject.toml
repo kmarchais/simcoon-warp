@@ -16,6 +16,71 @@ preview = true
 
 [tool.ruff.lint]
 select = ["ALL"]
+# Ruff's formatter owns trailing commas and blank lines. Use summary-first docstrings.
+# A class documents its constructor. Short API summaries describe the result and
+# failures inline. Neither repository has a per-file copyright notice policy.
+ignore = [
+    "missing-trailing-comma",
+    "incorrect-blank-line-before-class-docstring",
+    "multiline-docstring-summary-on-first-line",
+    "undocumented-magic-method",
+    "undocumented-public-init",
+    "missing-docstring-returns-section",
+    "undocumented-raised-exception",
+    "missing-copyright-notice",
+]
+
+[tool.ruff.lint.flake8-type-checking]
+# Warp resolves kernel argument types at registration, even with deferred annotations.
+runtime-evaluated-decorators = ["warp.kernel", "warp.func", "simcoon_warp._typing.kernel"]
+
+[tool.ruff.lint.per-file-ignores]
+# Pytest discovers these as scripts. Test names describe the case, and assertions
+# include exact sentinels, dimensions and private state under test.
+"tests/*.py" = [
+    "import-private-name",
+    "implicit-namespace-package",
+    "assert",
+    "undocumented-public-module",
+    "undocumented-public-function",
+    "private-member-access",
+    "magic-value-comparison",
+    "float-equality-comparison",
+]
+# Standalone reference fixtures mirror the solver inputs. Keep optional solver
+# imports local so a CPU-only installation can collect the other examples.
+"benchmarks/*.py" = ["import-outside-top-level", "undocumented-public-package"]
+# Warp compiles flat, positional kernels. Their local variables represent the
+# tensor components and state of one point. Indexed += can emit atomic adds.
+"src/simcoon_warp/{chaboche,hyperelastic,plasticity,viscoelastic,batch}.py" = [
+    "too-many-parameters",
+    "too-many-positional-parameters",
+    "too-many-locals",
+    "too-many-statements",
+    "too-many-boolean-expressions",
+    "complex-structure",
+    "non-augmented-assignment",
+    "boolean-annotated-positional-parameter",
+]
+# Warp specializes the generic material kernels for FP32 and FP64 on launch.
+"src/simcoon_warp/{plasticity,batch}.py" = ["any-type"]
+# Simcoon fixes the Voigt and state dimensions. Exact zeros and hardening
+# exponents select distinct constitutive laws, even for near-zero values.
+"src/simcoon_warp/{batch,chaboche,plasticity,viscoelastic,elastic}.py" = ["magic-value-comparison"]
+"src/simcoon_warp/{batch,chaboche,viscoelastic}.py" = ["float-equality-comparison"]
+# The JIT infers multiple return values of device functions. A Python tuple
+# annotation becomes an unsupported Warp device type.
+"src/simcoon_warp/{chaboche,plasticity,hyperelastic}.py" = [
+    "missing-return-annotation-for-public-function",
+    "missing-return-annotation-for-private-function",
+]
+# Keep the inputs and state arrays of the reference UMAT separate in tests.
+"tests/test_constitutive_3d.py" = [
+    "too-many-parameters",
+    "too-many-positional-parameters",
+    "too-many-locals",
+]
+"tests/{test_plasticity,test_warp_batch}.py" = ["too-many-locals"]
 
 [tool.ty.rules]
 all = "error"

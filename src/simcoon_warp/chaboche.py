@@ -7,9 +7,11 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import warp as wp
 
+from ._typing import kernel
 from ._validation import checked_field
 
 Float64 = wp.float64
+_RETURN_ITERATIONS = wp.constant(100)
 VoigtVector = wp.types.vector(6, Float64)
 VoigtMatrix = wp.types.matrix((6, 6), Float64)
 
@@ -57,7 +59,7 @@ def _epcha_primal(
     direction = VoigtVector(Float64(0.0))
     stress = VoigtVector(Float64(0.0))
 
-    for iteration in range(100):
+    for iteration in range(_RETURN_ITERATIONS):
         elastic_trace = (
             (previous_strain[0] + strain_increment[0] - plastic_strain[0])
             + (previous_strain[1] + strain_increment[1] - plastic_strain[1])
@@ -145,7 +147,7 @@ def _epcha_primal(
             )
         if wp.abs(residual) < Float64(1e-9) * yield_stress:
             break
-        if iteration == 99:
+        if iteration == _RETURN_ITERATIONS - 1:
             success = 0
 
     elastic_trace = (
@@ -218,7 +220,7 @@ def _epcha_dual_col(
     d_direction = VoigtVector(Float64(0.0))
     success = wp.int32(1)  # Mutable loop flag in Warp codegen.
 
-    for iteration in range(100):
+    for iteration in range(_RETURN_ITERATIONS):
         elastic_trace = (
             (previous_strain[0] + strain_increment[0] - plastic_strain[0])
             + (previous_strain[1] + strain_increment[1] - plastic_strain[1])
@@ -344,7 +346,7 @@ def _epcha_dual_col(
         ) / residual_norm
         residual = residual_norm + yield_function - scaled_increment
         d_residual = d_residual_norm + d_yield_function - d_scaled_increment
-        # denom = den * (2 + (phi - z) / r)
+        # Differentiate the denominator using the normalized yield residual.
         qv_pz = (yield_function - scaled_increment) / residual_norm
         qd_pz = (
             (d_yield_function - d_scaled_increment) - qv_pz * d_residual_norm
@@ -378,7 +380,7 @@ def _epcha_dual_col(
             )
         if wp.abs(residual) < Float64(1e-9) * yield_stress:
             break
-        if iteration == 99:
+        if iteration == _RETURN_ITERATIONS - 1:
             success = 0
 
     d_elastic_trace = (
@@ -425,13 +427,15 @@ def epcha_consistent_tangent(
     tangent = VoigtMatrix(Float64(0.0))
     if plastic_increment <= Float64(0.0):
         for k in range(6):
-            for l in range(6):
-                entry = (lame_lambda if (k < 3 and l < 3) else Float64(0.0)) + (
+            for tensor_column in range(6):
+                entry = (
+                    lame_lambda if (k < 3 and tensor_column < 3) else Float64(0.0)
+                ) + (
                     (Float64(2.0) * shear_modulus if k < 3 else shear_modulus)
-                    if k == l
+                    if k == tensor_column
                     else Float64(0.0)
                 )
-                tangent[k, l] = entry
+                tangent[k, tensor_column] = entry
         return 1, tangent
 
     success = wp.int32(1)  # Mutable loop flag in Warp codegen.
@@ -522,7 +526,7 @@ def epcha_work_increments(
     )
 
 
-@wp.kernel
+@kernel
 def _epcha_batch_kernel(
     props: Array1D,
     previous_strain: Array2D,
@@ -536,7 +540,7 @@ def _epcha_batch_kernel(
     tangents: Array3D,
     symmetrize: int,
     failure_flag: wp.array[wp.int32],
-):
+) -> None:
     point = wp.tid()
     initial_strain = VoigtVector(
         previous_strain[0, point],
@@ -685,10 +689,11 @@ def epcha_trial(
     symmetrize: bool = False,
     device: str = "cuda:0",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Evaluate one EPCHA trial batch on Warp and return (stress, state, work, tangent)."""
+    """Return trial stress, state, work and tangent for a batch of EPCHA points."""
     parameters = checked_field("props", props, (10,))
     if not np.isfinite(parameters).all() or parameters[2] != 0.0:
-        raise ValueError("EPCHA requires 10 isothermal properties with alpha == 0")
+        msg = "EPCHA requires 10 isothermal properties with alpha == 0"
+        raise ValueError(msg)
     strain_shape = np.shape(strain_old)
     point_count = strain_shape[-1] if strain_shape else 0
     strain_old = checked_field("strain_old", strain_old, (6, point_count))
@@ -727,7 +732,8 @@ def epcha_trial(
         device=device,
     )
     if int(failure_flag.numpy()[0]):
-        raise RuntimeError("EPCHA return map failed to converge")
+        msg = "EPCHA return map failed to converge"
+        raise RuntimeError(msg)
     return (
         stress_device.numpy(),
         state_device.numpy(),

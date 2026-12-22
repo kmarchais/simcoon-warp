@@ -1,4 +1,4 @@
-"""Small-strain 3D viscoelasticity (Simcoon ZENER_closed / PRONK_closed) in Warp FP64."""
+"""Small-strain 3D viscoelasticity for Simcoon ZENER and PRONK in FP64."""
 
 from __future__ import annotations
 
@@ -35,8 +35,9 @@ def visco_coefficients(
     law: str, dt: float, properties: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
     """Convert Simcoon ZENER_closed / PRONK_closed props into (mat, tangent_kg)."""
-    if law not in ("ZENER_closed", "PRONK_closed") or not np.isfinite(dt) or dt <= 0:
-        raise ValueError("expected ZENER_closed or PRONK_closed and positive dt")
+    if law not in {"ZENER_closed", "PRONK_closed"} or not np.isfinite(dt) or dt <= 0:
+        msg = "expected ZENER_closed or PRONK_closed and positive dt"
+        raise ValueError(msg)
     parameters = np.asarray(properties, dtype=np.float64).ravel()
     if (
         parameters.ndim != 1
@@ -44,7 +45,8 @@ def visco_coefficients(
         or not np.isfinite(parameters).all()
         or parameters[2] != 0.0
     ):
-        raise ValueError("require finite isothermal properties with alpha == 0")
+        msg = "require finite isothermal properties with alpha == 0"
+        raise ValueError(msg)
     is_zener = law == "ZENER_closed"
     if (is_zener and len(parameters) != 7) or (
         not is_zener
@@ -54,7 +56,8 @@ def visco_coefficients(
             or len(parameters) != 4 + 4 * int(parameters[3])
         )
     ):
-        raise ValueError("invalid viscoelastic branch count")
+        msg = "invalid viscoelastic branch count"
+        raise ValueError(msg)
     coefficients = np.vstack((
         [parameters[0], parameters[1], 0.0, 0.0],
         parameters[3 if is_zener else 4 :].reshape(-1, 4),
@@ -65,13 +68,15 @@ def visco_coefficients(
         or np.any((poisson <= -1) | (poisson >= 0.5))
         or np.any(coefficients[1:, 2:] <= 0)
     ):
-        raise ValueError("invalid elastic moduli or viscosity")
+        msg = "invalid elastic moduli or viscosity"
+        raise ValueError(msg)
     coefficients[:, 0] = young / (3.0 * (1.0 - 2.0 * poisson))
     coefficients[:, 1] = young / (2.0 * (1.0 + poisson))
     base = coefficients[0, :2]
     branch = coefficients[1:, :2]
     if not is_zener and np.any(base <= branch.sum(axis=0)):
-        raise ValueError("require positive relaxed bulk and shear moduli")
+        msg = "require positive relaxed bulk and shear moduli"
+        raise ValueError(msg)
     viscous_moduli = coefficients[1:, 2:] / dt
     tangent = base - (
         base**2 / (base + branch[0] + viscous_moduli[0])
@@ -87,6 +92,7 @@ def visco_coefficients(
 def isotropic_3d(
     strain: Tensor3D, bulk_modulus: Float64, shear_modulus: Float64
 ) -> Tensor3D:
+    """Apply the isotropic bulk and shear response to a strain tensor."""
     trace = strain[0, 0] + strain[1, 1] + strain[2, 2]
     return (strain - IDENTITY * (trace / Float64(3.0))) * (
         Float64(2.0) * shear_modulus

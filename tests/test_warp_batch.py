@@ -1,5 +1,7 @@
 """Validate accepted and rejected FP64 EPICP trials against original Simcoon."""
 
+from __future__ import annotations
+
 import os
 from importlib import import_module
 from typing import Any
@@ -11,7 +13,7 @@ from simcoon_warp import solid_umat
 
 
 @pytest.mark.parametrize("exponent", [0.5, 1.0])
-def test_cyclic_trial(exponent):
+def test_cyclic_trial(exponent: float) -> None:
     simcoon: Any = import_module("simcoon")
     point_count = 67
     strain = np.zeros((6, point_count), order="F")
@@ -31,7 +33,9 @@ def test_cyclic_trial(exponent):
         args = (strain, increment, stress, state, work)
         saved = [actual.copy() for actual in args]
 
-        def trial(args=args):
+        def trial(
+            args: tuple[np.ndarray, ...] = args,
+        ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
             return solid_umat(
                 *args, *params, device=os.environ.get("UMAT_DEVICE", "cpu")
             )
@@ -64,23 +68,28 @@ def test_cyclic_trial(exponent):
         stress, state, work, _ = result
         np.testing.assert_allclose(state[2:5].sum(axis=0), 0.0, atol=1e-14)
         np.testing.assert_allclose(work[0], work[1:].sum(axis=0), atol=1e-12)
-        strain = strain + increment
+        strain += increment
 
 
-def test_reject_invalid_trials():
+def test_reject_invalid_trials() -> None:
     strain = np.zeros((6, 3))
     state = np.zeros((8, 3))
     work = np.zeros((4, 3))
     args = (strain, strain, strain, state, work, 210000.0, 0.3, 250.0, 1000.0, 1.0)
-    for i, bad in [(0, strain.T), (1, strain[:, :1]), (5, np.inf), (9, 0.75)]:
-        with pytest.raises(ValueError):
-            solid_umat(*args[:i], bad, *args[i + 1 :])
+    with pytest.raises(ValueError, match="invalid solid arrays"):
+        solid_umat(strain.T, *args[1:])
+    with pytest.raises(ValueError, match="invalid solid arrays"):
+        solid_umat(strain, strain[:, :1], *args[2:])
+    with pytest.raises(ValueError, match="invalid solid parameters"):
+        solid_umat(*args[:5], np.inf, *args[6:])
+    with pytest.raises(ValueError, match="invalid solid parameters"):
+        solid_umat(*args[:9], 0.75)
     state[1, 0] = -1.0
     with pytest.raises(ValueError, match="negative"):
         solid_umat(*args)
 
 
-def test_shear_tangent_at_smooth_yield_onset():
+def test_shear_tangent_at_smooth_yield_onset() -> None:
     # Prescribe plastic strain and recover the exact shear loading it requires.
     # This avoids using Simcoon 2.7.1's old hardening slope as a reference.
     young, poisson, yield_stress, hardening = 210000.0, 0.3, 250.0, 1000.0

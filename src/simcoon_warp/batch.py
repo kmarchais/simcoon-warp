@@ -1,24 +1,29 @@
 """Array interface for the same EPICP kernel used by Fedoo."""
 
+from __future__ import annotations
+
 from typing import TYPE_CHECKING
 
 import numpy as np
 import warp as wp
 
+from ._typing import kernel
 from .plasticity import VoigtVector, epicp_3d_point
 
 if TYPE_CHECKING:
     from typing import Any, Protocol
 
     class Field(Protocol):
-        def __getitem__(self, key) -> Any: ...
-        def __setitem__(self, key, value) -> None: ...
+        """Index a generic scalar field inside a Warp kernel."""
+
+        def __getitem__(self, key: object) -> Any: ...
+        def __setitem__(self, key: object, value: object) -> None: ...
 
 else:
     Field = wp.array2d[wp.float64]
 
 
-@wp.kernel
+@kernel
 def _trial(
     strain: Field,
     strain_increment: Field,
@@ -34,7 +39,7 @@ def _trial(
     next_state: Field,
     next_work: Field,
     next_tangent: Field,
-):
+) -> None:
     point = wp.tid()
     total_strain = VoigtVector()
     previous_strain = VoigtVector()
@@ -82,19 +87,19 @@ def _trial(
 
 
 def solid_umat(
-    strain,
-    increment,
-    stress,
-    state,
-    work,
-    young,
-    poisson,
-    yield_stress,
-    hardening,
-    exponent,
+    strain: np.ndarray,
+    increment: np.ndarray,
+    stress: np.ndarray,
+    state: np.ndarray,
+    work: np.ndarray,
+    young: float,
+    poisson: float,
+    yield_stress: float,
+    hardening: float,
+    exponent: float,
     *,
-    device="cuda:0",
-):
+    device: str = "cuda:0",
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """FP64 EPICP trial. Return stress, state, work and tangent in Simcoon order."""
     material = [young, poisson, yield_stress, hardening, exponent]
     if not np.isfinite(material).all() or not (
@@ -102,15 +107,17 @@ def solid_umat(
         and -1 < poisson < 0.5
         and yield_stress > 0
         and hardening >= 0
-        and exponent in (0.5, 1.0)
+        and exponent in {0.5, 1.0}
     ):
-        raise ValueError("invalid solid parameters")
+        msg = "invalid solid parameters"
+        raise ValueError(msg)
     arrays = []
     for field, rows in zip(
         (strain, increment, stress, state, work), (6, 6, 6, 8, 4), strict=True
     ):
         if np.iscomplexobj(field):
-            raise ValueError("real fields required")
+            msg = "real fields required"
+            raise ValueError(msg)
         point_values = np.ascontiguousarray(np.asarray(field).T, dtype=np.float64)
         if (
             point_values.ndim != 2
@@ -119,10 +126,12 @@ def solid_umat(
             or (arrays and len(point_values) != len(arrays[0]))
             or not np.isfinite(point_values).all()
         ):
-            raise ValueError("invalid solid arrays")
+            msg = "invalid solid arrays"
+            raise ValueError(msg)
         arrays.append(point_values)
     if np.any(arrays[3][:, 1] < 0):
-        raise ValueError("negative accumulated plastic strain")
+        msg = "negative accumulated plastic strain"
+        raise ValueError(msg)
     point_count = len(arrays[0])
     parameters = (
         young / (3 * (1 - 2 * poisson)),

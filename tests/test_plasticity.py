@@ -1,9 +1,12 @@
+from __future__ import annotations
+
 from typing import TYPE_CHECKING
 
 import numpy as np
 import warp as wp
 
 from benchmarks.reference import Reference
+from simcoon_warp._typing import kernel
 from simcoon_warp.plasticity import EPICP, epicp_plane_point, plane_tangent
 
 if TYPE_CHECKING:
@@ -12,8 +15,8 @@ else:
     Field = wp.array2d[wp.float64]
 
 
-@wp.kernel
-def plane_trial(e: Field, out: Field):
+@kernel
+def plane_trial(e: Field, out: Field) -> None:
     i = int(wp.tid())  # ty: ignore[invalid-argument-type]
     p, e0, e1, e2, e3, xx, yy, zz, xy, c0, c1, c2, c3, c4, c5 = epicp_plane_point(
         wp.float64(210000.0) / wp.float64(2.6),
@@ -47,7 +50,7 @@ def plane_trial(e: Field, out: Field):
     out[14, i] = c5
 
 
-def test_plane_point_against_simcoon_under_reversal(device):
+def test_plane_point_against_simcoon_under_reversal(device: str) -> None:
     ref = Reference(12)
     out = wp.zeros((15, 12), dtype=wp.float64, device=device)
     rng = np.random.default_rng(16)
@@ -68,7 +71,7 @@ def test_plane_point_against_simcoon_under_reversal(device):
         np.testing.assert_allclose(result[9:], expected, rtol=1e-9, atol=1e-7)
 
 
-def test_history(device):
+def test_history(device: str) -> None:
     n = 48
     law = EPICP(n, 210000.0, 0.3, 250.0, 1000.0, device=device)
     ref = Reference(n)
@@ -92,7 +95,7 @@ def test_history(device):
         np.testing.assert_allclose(law.state.numpy(), ref.state, rtol=1e-10, atol=1e-12)
 
 
-def test_float32_material(device):
+def test_float32_material(device: str) -> None:
     n = 48
     law = EPICP(n, 210000.0, 0.3, 250.0, 1000.0, device=device, dtype=wp.float32)
     reference = Reference(n)

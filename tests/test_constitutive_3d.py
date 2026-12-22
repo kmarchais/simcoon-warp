@@ -1,5 +1,7 @@
 """Verify 3D Warp constitutive laws against upstream Simcoon UMATs."""
 
+from __future__ import annotations
+
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -7,6 +9,7 @@ import pytest
 import simcoon as sim
 import warp as wp
 
+from simcoon_warp._typing import kernel
 from simcoon_warp.chaboche import epcha_trial
 from simcoon_warp.hyperelastic import neohc_trial
 from simcoon_warp.plasticity import epicp_3d_point, vec6d
@@ -28,23 +31,31 @@ else:
 
 
 def _simcoon_step(
-    law,
-    props,
-    e_old,
-    de,
-    s_old,
-    v_old,
-    w_old,
-    dt=0.25,
-    F=None,
-    F0=None,
-    kinematic_form=None,
-    tangent_output="box",
-):
+    law: str,
+    props: np.ndarray,
+    e_old: np.ndarray,
+    de: np.ndarray,
+    s_old: np.ndarray,
+    v_old: np.ndarray,
+    w_old: np.ndarray,
+    dt: float = 0.25,
+    gradient: np.ndarray | None = None,
+    old_gradient: np.ndarray | None = None,
+    kinematic_form: str | None = None,
+    tangent_output: str = "box",
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     n = e_old.shape[1]
     eye = np.broadcast_to(np.eye(3)[:, :, None], (3, 3, n)).copy()
-    f0_arr = eye if F0 is None else np.ascontiguousarray(np.transpose(F0, (1, 2, 0)))
-    f1_arr = eye if F is None else np.ascontiguousarray(np.transpose(F, (1, 2, 0)))
+    f0_arr = (
+        eye
+        if old_gradient is None
+        else np.ascontiguousarray(np.transpose(old_gradient, (1, 2, 0)))
+    )
+    f1_arr = (
+        eye
+        if gradient is None
+        else np.ascontiguousarray(np.transpose(gradient, (1, 2, 0)))
+    )
     props_f = np.asfortranarray(props[:, None])
     kwargs = {}
     if kinematic_form is not None:
@@ -73,7 +84,7 @@ def _simcoon_step(
     return res[0], res[1], res[2], res[3]
 
 
-def test_epcha_matches_simcoon_multiaxial_cyclic():
+def test_epcha_matches_simcoon_multiaxial_cyclic() -> None:
     props = np.array([
         70000.0,
         0.3,
@@ -127,21 +138,21 @@ def test_epcha_matches_simcoon_multiaxial_cyclic():
             fd_col = (s_p - s_m) / (2 * eps)
             np.testing.assert_allclose(c_wp[:, col, :], fd_col, rtol=1e-7, atol=1e-4)
 
-        e_old = e_old + de
+        e_old += de
         s_old, v_old, w_old = s_wp, v_wp, w_wp
         s_ref, v_ref, w_ref = np.asarray(s_u), np.asarray(v_u), np.asarray(w_u)
 
 
-def test_neohc_matches_simcoon_finite_strain():
+def test_neohc_matches_simcoon_finite_strain() -> None:
     props = np.array([3.0, 150.0])
-    F0 = np.broadcast_to(np.eye(3), (3, 3, 3)).copy()
-    F1 = np.array([
+    old_gradient = np.broadcast_to(np.eye(3), (3, 3, 3)).copy()
+    new_gradient = np.array([
         [[1.15, 0.25, -0.05], [0.02, 0.94, 0.08], [-0.03, 0.04, 0.96]],
         [[0.92, -0.18, 0.10], [0.12, 1.12, -0.06], [0.05, -0.04, 1.03]],
         [[1.0, 0.3, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
     ])
     w0 = np.zeros((4, 3))
-    s_wp, e_wp, w_wp, c_wp = neohc_trial(props, F1, F0, w0)
+    s_wp, e_wp, w_wp, c_wp = neohc_trial(props, new_gradient, old_gradient, w0)
 
     e0 = np.zeros((6, 3))
     s_ref = np.zeros((6, 3))
@@ -154,8 +165,8 @@ def test_neohc_matches_simcoon_finite_strain():
         s_ref,
         v_ref,
         w0,
-        F=F1,
-        F0=F0,
+        gradient=new_gradient,
+        old_gradient=old_gradient,
         kinematic_form="total",
         tangent_output="material",
     )
@@ -164,7 +175,7 @@ def test_neohc_matches_simcoon_finite_strain():
     np.testing.assert_allclose(c_wp, c_u, rtol=1e-11, atol=1e-11)
 
 
-@wp.kernel
+@kernel
 def _test_epicp3d_k(
     e_new: Arr2D,
     e_old: Arr2D,
@@ -174,12 +185,12 @@ def _test_epicp3d_k(
     g: wp.float64,
     sy: wp.float64,
     h: wp.float64,
-    root: bool,
+    root: bool,  # ruff: ignore[boolean-annotated-positional-parameter]  # Positional Warp launch.
     s_out: Arr2D,
     v_out: Arr2D,
     w_out: Arr2D,
     c_out: Arr3D,
-):
+) -> None:
     q = wp.tid()
     en = vec6d(
         e_new[0, q], e_new[1, q], e_new[2, q], e_new[3, q], e_new[4, q], e_new[5, q]
@@ -211,7 +222,7 @@ def _test_epicp3d_k(
 
 
 @pytest.mark.parametrize("exponent", [1.0, 0.5])
-def test_epicp_3d_matches_simcoon(exponent):
+def test_epicp_3d_matches_simcoon(exponent: float) -> None:
     props = np.array([210000.0, 0.3, 0.0, 250.0, 1000.0, exponent])
     e0 = np.zeros((6, 2))
     de = np.array([
@@ -263,7 +274,7 @@ def test_epicp_3d_matches_simcoon(exponent):
     np.testing.assert_allclose(d_cn.numpy(), c_u, rtol=1e-10, atol=1e-8)
 
 
-@wp.kernel
+@kernel
 def _test_visco_k(
     strain: ArrM,
     mat: Arr2D,
@@ -278,7 +289,7 @@ def _test_visco_k(
     w_old: Arr2D,
     w_new: Arr2D,
     s_out: ArrM,
-):
+) -> None:
     t = int(wp.tid())  # ty: ignore[invalid-argument-type]
     s_out[t] = visco_point_update(
         t,
@@ -322,7 +333,7 @@ def _test_visco_k(
         ),
     ],
 )
-def test_visco_matches_simcoon(law, props):
+def test_visco_matches_simcoon(law: str, props: np.ndarray) -> None:
     dt = 0.25
     mat, (kb, gb) = visco_coefficients(law, dt, props)
     nb = len(mat) - 1

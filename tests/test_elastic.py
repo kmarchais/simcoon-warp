@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import numpy as np
 import pytest
 
@@ -6,7 +8,7 @@ from simcoon_warp import eliso
 
 
 @pytest.mark.parametrize("nu", [-0.3, 0.0, 0.3, 0.499])
-def test_umat(device, nu):
+def test_umat(device: str, nu: float) -> None:
     strain = np.asfortranarray(
         np.column_stack((
             np.eye(6),
@@ -22,7 +24,10 @@ def test_umat(device, nu):
     )
 
 
-@pytest.mark.parametrize("n,e,nu", [(5, 1.0, 0.0), (6, 0.0, 0.0), (6, 1.0, 0.5)])
-def test_invalid(n, e, nu, device):
-    with pytest.raises(ValueError):
+@pytest.mark.parametrize(
+    ("n", "e", "nu", "reason"),
+    [(5, 1.0, 0.0, "shape"), (6, 0.0, 0.0, "finite E"), (6, 1.0, 0.5, "nu")],
+)
+def test_invalid(n: int, e: float, nu: float, reason: str, device: str) -> None:
+    with pytest.raises(ValueError, match=reason):
         eliso(np.ones((n, 3)), e, nu, device=device)

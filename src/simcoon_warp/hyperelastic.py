@@ -1,4 +1,4 @@
-"""Finite-strain compressible Neo-Hookean hyperelasticity (Simcoon NEOHC) in Warp FP64."""
+"""Compressible Neo-Hookean hyperelasticity (Simcoon NEOHC) in FP64."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import warp as wp
 
+from ._typing import kernel
 from ._validation import checked_field
 
 Float64: Any = wp.float64
@@ -25,7 +26,7 @@ else:
 
 @wp.func
 def hencky_log_strain(deformation_gradient: Tensor3D) -> VoigtVector:
-    """Compute H = 0.5 * log(F^T F) in engineering Voigt order (xx, yy, zz, xy, xz, yz)."""
+    """Return 0.5 log(FᵀF) in engineering Voigt order (xx, yy, zz, xy, xz, yz)."""
     stretch_squared = wp.transpose(deformation_gradient) * deformation_gradient
     eigenvectors = Tensor3D(
         Float64(1.0),
@@ -71,7 +72,7 @@ def hencky_log_strain(deformation_gradient: Tensor3D) -> VoigtVector:
                 stretch_squared[i, j] = Float64(0.0)
                 stretch_squared[j, i] = Float64(0.0)
                 for k in range(3):
-                    if k != i and k != j:
+                    if k != i and k != j:  # ruff: ignore[repeated-equality-comparison]  # Warp cannot lower set membership.
                         xk = stretch_squared[k, i]
                         yk = stretch_squared[k, j]
                         val_i = cosine * xk - sine * yk
@@ -249,27 +250,28 @@ def neohc_material_tangent(
     voigt_columns = VoigtIndices(0, 1, 2, 1, 2, 2)
     for r in range(6):
         i = voigt_rows[r]
-        l = voigt_columns[r]
-        inverse_row = inverse_cauchy_green[i, l]
+        tensor_column = voigt_columns[r]
+        inverse_row = inverse_cauchy_green[i, tensor_column]
         for s in range(6):
             k = voigt_rows[s]
             m = voigt_columns[s]
             inverse_column = inverse_cauchy_green[k, m]
-            diag_r = inverse_column if i == l else Float64(0.0)
+            diag_r = inverse_column if i == tensor_column else Float64(0.0)
             diag_s = inverse_row if k == m else Float64(0.0)
             tangent[r, s] = (
                 c_bulk * inverse_row * inverse_column
                 - (Float64(2.0) * scaled_shear / Float64(3.0)) * (diag_r + diag_s)
                 + c_iso
                 * (
-                    inverse_cauchy_green[i, k] * inverse_cauchy_green[l, m]
-                    + inverse_cauchy_green[i, m] * inverse_cauchy_green[l, k]
+                    inverse_cauchy_green[i, k] * inverse_cauchy_green[tensor_column, m]
+                    + inverse_cauchy_green[i, m]
+                    * inverse_cauchy_green[tensor_column, k]
                 )
             )
     return tangent
 
 
-@wp.kernel
+@kernel
 def _neohc_batch_kernel(
     shear_modulus: Float64,
     bulk_modulus: Float64,
@@ -281,12 +283,12 @@ def _neohc_batch_kernel(
     work_out: Array2D,
     tang_out: Array3D,
     failure_flag: wp.array[wp.int32],
-):
+) -> None:
     point = wp.tid()
     deformation_gradient = gradients[point]
     previous_gradient = previous_gradients[point]
-    ok, cauchy, _pk1, _invT, _J, _mu, _v, _tr = neohc_cauchy_and_pk1(
-        shear_modulus, bulk_modulus, deformation_gradient
+    ok, cauchy, _pk1, _inverse_transpose, _jacobian, _mu, _v, _tr = (
+        neohc_cauchy_and_pk1(shear_modulus, bulk_modulus, deformation_gradient)
     )
     if ok == 0 or not (wp.determinant(previous_gradient) > Float64(0.0)):
         wp.atomic_max(failure_flag, 0, 1)  # ty: ignore[invalid-argument-type]
@@ -316,8 +318,8 @@ def _neohc_batch_kernel(
 
 def neohc_trial(
     props: np.ndarray,
-    F_new: np.ndarray,
-    F_old: np.ndarray,
+    F_new: np.ndarray,  # ruff: ignore[non-lowercase-parameter-name]  # Preserve public deformation-gradient keywords.
+    F_old: np.ndarray,  # ruff: ignore[non-lowercase-parameter-name]  # Preserve public deformation-gradient keywords.
     work_old: np.ndarray,
     *,
     device: str = "cuda:0",
@@ -327,14 +329,15 @@ def neohc_trial(
     if not np.isfinite(parameters).all() or not (
         parameters[0] > 0.0 and parameters[1] > 0.0
     ):
-        raise ValueError("NEOHC requires 2 positive properties [mu, kappa]")
+        msg = "NEOHC requires 2 positive properties [mu, kappa]"
+        raise ValueError(msg)
     gradient_shape = np.shape(F_new)
     point_count = gradient_shape[0] if gradient_shape else 0
-    F_new = checked_field("F_new", F_new, (point_count, 3, 3))
-    F_old = checked_field("F_old", F_old, (point_count, 3, 3))
+    new_gradient = checked_field("F_new", F_new, (point_count, 3, 3))
+    old_gradient = checked_field("F_old", F_old, (point_count, 3, 3))
     work_old = checked_field("work_old", work_old, (4, point_count))
-    gradient_device = wp.array(F_new, dtype=Tensor3D, device=device)
-    previous_gradient_device = wp.array(F_old, dtype=Tensor3D, device=device)
+    gradient_device = wp.array(new_gradient, dtype=Tensor3D, device=device)
+    previous_gradient_device = wp.array(old_gradient, dtype=Tensor3D, device=device)
     previous_work = wp.array(work_old, dtype=Float64, device=device)
     stress_device = wp.empty((6, point_count), dtype=Float64, device=device)
     strain_device = wp.empty((6, point_count), dtype=Float64, device=device)
@@ -359,7 +362,8 @@ def neohc_trial(
         device=device,
     )
     if int(failure_flag.numpy()[0]):
-        raise RuntimeError("NEOHC encountered non-positive Jacobian")
+        msg = "NEOHC encountered non-positive Jacobian"
+        raise RuntimeError(msg)
     return (
         stress_device.numpy(),
         strain_device.numpy(),

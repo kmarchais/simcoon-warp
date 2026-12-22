@@ -1,9 +1,13 @@
 """Isothermal Simcoon EPICP with linear isotropic hardening."""
 
+from __future__ import annotations
+
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import warp as wp
+
+from ._typing import kernel
 
 if TYPE_CHECKING:
     from typing import Protocol
@@ -13,8 +17,8 @@ if TYPE_CHECKING:
 
         dtype: type
 
-        def __getitem__(self, key) -> Any: ...
-        def __setitem__(self, key, value) -> None: ...
+        def __getitem__(self, key: object) -> Any: ...
+        def __setitem__(self, key: object, value: object) -> None: ...
 
 else:
     Field = wp.array2d[Any]
@@ -30,8 +34,8 @@ def return_point(
     shear_modulus: Any,
     yield_stress: Any,
     hardening_modulus: Any,
-):
-
+) -> None:
+    """Apply the J2 radial return at one material point."""
     three = stress.dtype(3.0)
     two = stress.dtype(2.0)
     mean_strain = (strain[0, point] + strain[1, point] + strain[2, point]) / three
@@ -62,7 +66,7 @@ def return_point(
         stress[j + 3, point] *= scale
 
 
-@wp.kernel
+@kernel
 def _return_map(
     strain: Field,
     state: Field,
@@ -71,7 +75,7 @@ def _return_map(
     shear_modulus: Any,
     yield_stress: Any,
     hardening_modulus: Any,
-):
+) -> None:
     return_point(
         wp.tid(),  # ty: ignore[invalid-argument-type]  # The launch grid is one-dimensional.
         strain,
@@ -96,8 +100,8 @@ class EPICP:
         hardening: float,
         *,
         device: str = "cuda:0",
-        dtype=wp.float64,
-    ):
+        dtype: type = wp.float64,
+    ) -> None:
         if (
             n < 1
             or not np.isfinite([young, poisson, yield_stress, hardening]).all()
@@ -106,9 +110,11 @@ class EPICP:
             or yield_stress <= 0
             or hardening < 0
         ):
-            raise ValueError("invalid point count or EPICP material")
-        if dtype not in (wp.float32, wp.float64):
-            raise ValueError("unsupported precision")
+            msg = "invalid point count or EPICP material"
+            raise ValueError(msg)
+        if dtype not in {wp.float32, wp.float64}:
+            msg = "unsupported precision"
+            raise ValueError(msg)
         self.n = n
         self.state = wp.zeros((8, n), dtype=dtype, device=device)
         self.stress = wp.empty((6, n), dtype=dtype, device=device)
@@ -122,16 +128,15 @@ class EPICP:
             )
         ]
 
-    def update(self, strain: wp.array) -> wp.array:
+    def update(self, strain: wp.array[Any]) -> wp.array[Any]:
         """Pass total engineering strain. The next call overwrites the result."""
         if (
             strain.shape != (6, self.n)
             or strain.dtype != self.state.dtype
             or strain.device != self.state.device
         ):
-            raise ValueError(
-                "expected colocated matching-precision total strain (6, N)"
-            )
+            msg = "expected colocated matching-precision total strain (6, N)"
+            raise ValueError(msg)
         wp.launch(
             _return_map,
             self.n,
@@ -141,7 +146,7 @@ class EPICP:
         return self.stress
 
 
-@wp.kernel
+@kernel
 def plane_tangent(
     previous: Field,
     state: Field,
@@ -151,7 +156,7 @@ def plane_tangent(
     shear_modulus: Any,
     yield_stress: Any,
     hardening_modulus: Any,
-):
+) -> None:
     """Consistent derivative in (xx, yy, engineering xy), packed upper triangle."""
     point = wp.tid()
     three = stress.dtype(3.0)
@@ -209,7 +214,7 @@ def epicp_plane_point(
     previous_plastic_xy: Float64,
     is_eliso: int,
 ):
-    """Inline plane-strain J2 radial return + consistent tangent matching Simcoon EPICP."""
+    """Compute the plane-strain J2 radial return and consistent tangent."""
     mean_strain = (strain_xx + strain_yy) / Float64(3.0)
     trial_xx = (
         Float64(2.0) * shear_modulus * (strain_xx - mean_strain - previous_plastic_xx)
@@ -340,7 +345,7 @@ def epicp_3d_point(
     shear_modulus: wp.float64,
     yield_stress: wp.float64,
     hardening_modulus: wp.float64,
-    sqrt_hardening: bool = False,
+    sqrt_hardening: bool = False,  # ruff: ignore[boolean-positional-parameter-default]  # Positional Warp device function.
 ):
     """3D J2 radial return + consistent 6x6 tangent + work increments."""
     three = Float64(3.0)
