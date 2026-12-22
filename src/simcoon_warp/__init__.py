@@ -63,6 +63,7 @@ def eliso(
     ).numpy()
 
 
+from .batch import solid_umat
 from .chaboche import epcha_consistent_tangent, epcha_trial, epcha_work_increments
 from .hyperelastic import (
     hencky_log_strain,
@@ -97,6 +98,7 @@ __all__ = [
     "neohc_work_increment",
     "plane_tangent",
     "return_point",
+    "solid_umat",
     "visco_coefficients",
     "visco_point_update",
 ]
