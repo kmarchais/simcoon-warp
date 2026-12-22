@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import warp as wp
 
+from ._validation import checked_field
+
 Float64 = wp.float64
 VoigtVector = wp.types.vector(6, Float64)
 VoigtMatrix = wp.types.matrix((6, 6), Float64)
@@ -684,26 +686,22 @@ def epcha_trial(
     device: str = "cuda:0",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Evaluate one EPCHA trial batch on Warp and return (stress, state, work, tangent)."""
-    parameters = np.asarray(props, dtype=np.float64)
-    if parameters.shape != (10,) or parameters[2] != 0.0:
+    parameters = checked_field("props", props, (10,))
+    if not np.isfinite(parameters).all() or parameters[2] != 0.0:
         raise ValueError("EPCHA requires 10 isothermal properties with alpha == 0")
-    point_count = strain_old.shape[1]
+    strain_shape = np.shape(strain_old)
+    point_count = strain_shape[-1] if strain_shape else 0
+    strain_old = checked_field("strain_old", strain_old, (6, point_count))
+    dstrain = checked_field("dstrain", dstrain, (6, point_count))
+    stress_old = checked_field("stress_old", stress_old, (6, point_count))
+    state_old = checked_field("state_old", state_old, (33, point_count))
+    work_old = checked_field("work_old", work_old, (4, point_count))
     d_props = wp.array(parameters, dtype=Float64, device=device)
-    previous_strain_device = wp.array(
-        np.ascontiguousarray(strain_old, dtype=np.float64), dtype=Float64, device=device
-    )
-    increment_device = wp.array(
-        np.ascontiguousarray(dstrain, dtype=np.float64), dtype=Float64, device=device
-    )
-    previous_stress_device = wp.array(
-        np.ascontiguousarray(stress_old, dtype=np.float64), dtype=Float64, device=device
-    )
-    previous_state_device = wp.array(
-        np.ascontiguousarray(state_old, dtype=np.float64), dtype=Float64, device=device
-    )
-    previous_work_device = wp.array(
-        np.ascontiguousarray(work_old, dtype=np.float64), dtype=Float64, device=device
-    )
+    previous_strain_device = wp.array(strain_old, dtype=Float64, device=device)
+    increment_device = wp.array(dstrain, dtype=Float64, device=device)
+    previous_stress_device = wp.array(stress_old, dtype=Float64, device=device)
+    previous_state_device = wp.array(state_old, dtype=Float64, device=device)
+    previous_work_device = wp.array(work_old, dtype=Float64, device=device)
     stress_device = wp.empty((6, point_count), dtype=Float64, device=device)
     state_device = wp.empty((33, point_count), dtype=Float64, device=device)
     work_device = wp.empty((4, point_count), dtype=Float64, device=device)

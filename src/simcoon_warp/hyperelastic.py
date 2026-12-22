@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import warp as wp
 
+from ._validation import checked_field
+
 Float64: Any = wp.float64
 VoigtVector: Any = wp.types.vector(6, Float64)
 VoigtIndices: Any = wp.types.vector(6, wp.int32)
@@ -321,19 +323,19 @@ def neohc_trial(
     device: str = "cuda:0",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Evaluate NEOHC batch on Warp. F_new/F_old have shape (N, 3, 3)."""
-    parameters = np.asarray(props, dtype=np.float64)
-    if parameters.shape != (2,) or not (parameters[0] > 0.0 and parameters[1] > 0.0):
+    parameters = checked_field("props", props, (2,))
+    if not np.isfinite(parameters).all() or not (
+        parameters[0] > 0.0 and parameters[1] > 0.0
+    ):
         raise ValueError("NEOHC requires 2 positive properties [mu, kappa]")
-    point_count = len(F_new)
-    gradient_device = wp.array(
-        np.ascontiguousarray(F_new, dtype=np.float64), dtype=Tensor3D, device=device
-    )
-    previous_gradient_device = wp.array(
-        np.ascontiguousarray(F_old, dtype=np.float64), dtype=Tensor3D, device=device
-    )
-    previous_work = wp.array(
-        np.ascontiguousarray(work_old, dtype=np.float64), dtype=Float64, device=device
-    )
+    gradient_shape = np.shape(F_new)
+    point_count = gradient_shape[0] if gradient_shape else 0
+    F_new = checked_field("F_new", F_new, (point_count, 3, 3))
+    F_old = checked_field("F_old", F_old, (point_count, 3, 3))
+    work_old = checked_field("work_old", work_old, (4, point_count))
+    gradient_device = wp.array(F_new, dtype=Tensor3D, device=device)
+    previous_gradient_device = wp.array(F_old, dtype=Tensor3D, device=device)
+    previous_work = wp.array(work_old, dtype=Float64, device=device)
     stress_device = wp.empty((6, point_count), dtype=Float64, device=device)
     strain_device = wp.empty((6, point_count), dtype=Float64, device=device)
     work_device = wp.empty((4, point_count), dtype=Float64, device=device)
