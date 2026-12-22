@@ -17,6 +17,8 @@ Tensor3D: Any = wp.mat33d
 VoigtMatrix: Any = wp.types.matrix((6, 6), Float64)
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     Array1D = Array2D = Array3D = Any
 else:
     Array1D = wp.array[Float64]
@@ -24,85 +26,91 @@ else:
     Array3D = wp.array3d[Float64]
 
 
+def eigensystem(
+    scalar: Callable[..., Any], tensor: Callable[[], Any], sqrt: Callable[..., Any]
+) -> Callable[..., Any]:
+    """Jacobi rotations of a symmetric tensor, including coincident eigenvalues."""
+
+    def diagonalize(stretch: Any):
+        one = scalar(1.0)
+        two = scalar(2.0)
+        basis = tensor()
+        for i in range(3):
+            basis[i, i] = one
+        for _sweep in range(7):
+            for i in range(2):
+                for j in range(i + 1, 3):
+                    off = stretch[i, j]
+                    if abs(off) < scalar(1e-16):
+                        continue
+                    cotangent = (stretch[j, j] - stretch[i, i]) / (two * off)
+                    sign = one if cotangent >= scalar(0.0) else -one
+                    tangent = sign / (
+                        abs(cotangent) + sqrt(one + cotangent * cotangent)
+                    )
+                    cosine = one / sqrt(one + tangent * tangent)
+                    sine = tangent * cosine
+                    stretch[i, i] = stretch[i, i] - tangent * off
+                    stretch[j, j] = stretch[j, j] + tangent * off
+                    stretch[i, j] = scalar(0.0)
+                    stretch[j, i] = scalar(0.0)
+                    other = 3 - i - j
+                    left = cosine * stretch[other, i] - sine * stretch[other, j]
+                    right = sine * stretch[other, i] + cosine * stretch[other, j]
+                    stretch[other, i] = left
+                    stretch[i, other] = left
+                    stretch[other, j] = right
+                    stretch[j, other] = right
+                    for k in range(3):
+                        x = basis[k, i]
+                        y = basis[k, j]
+                        basis[k, i] = cosine * x - sine * y
+                        basis[k, j] = sine * x + cosine * y
+        return basis, stretch
+
+    return diagonalize
+
+
+def logarithmic_strain(
+    scalar: Callable[..., Any],
+    vector: Callable[[], Any],
+    tensor: Callable[[], Any],
+    log: Callable[..., Any],
+    diagonalize: Callable[..., Any],
+) -> Callable[..., Any]:
+    """Return engineering components of ½ log(Fᵀ F) using Jacobi rotations."""
+
+    def hencky(gradient: Any):
+        stretch = tensor()
+        for i in range(3):
+            for j in range(3):
+                for k in range(3):
+                    stretch[i, j] = stretch[i, j] + gradient[k, i] * gradient[k, j]
+        basis, values = diagonalize(stretch)
+        result = vector()
+        for k in range(3):
+            value = log(values[k, k])
+            for i in range(3):
+                result[i] = result[i] + scalar(0.5) * value * basis[i, k] * basis[i, k]
+            result[3] = result[3] + value * basis[0, k] * basis[1, k]
+            result[4] = result[4] + value * basis[0, k] * basis[2, k]
+            result[5] = result[5] + value * basis[1, k] * basis[2, k]
+        return result, basis, values
+
+    return hencky
+
+
+_diagonalize = wp.func(eigensystem(Float64, Tensor3D, wp.sqrt))
+_log_strain = wp.func(
+    logarithmic_strain(Float64, VoigtVector, Tensor3D, wp.log, _diagonalize)
+)
+
+
 @wp.func
 def hencky_log_strain(deformation_gradient: Tensor3D) -> VoigtVector:
     """Return 0.5 log(FᵀF) in engineering Voigt order (xx, yy, zz, xy, xz, yz)."""
-    stretch_squared = wp.transpose(deformation_gradient) * deformation_gradient
-    eigenvectors = Tensor3D(
-        Float64(1.0),
-        Float64(0.0),
-        Float64(0.0),
-        Float64(0.0),
-        Float64(1.0),
-        Float64(0.0),
-        Float64(0.0),
-        Float64(0.0),
-        Float64(1.0),
-    )
-    for _sweep in range(7):
-        for i in range(2):
-            for j in range(i + 1, 3):
-                off_diagonal = stretch_squared[i, j]
-                if wp.abs(off_diagonal) < Float64(1e-16):
-                    continue
-                cot_2theta = (stretch_squared[j, j] - stretch_squared[i, i]) / (
-                    Float64(2.0) * off_diagonal
-                )
-                sign = Float64(1.0) if cot_2theta >= Float64(0.0) else Float64(-1.0)
-                rotation_tangent = sign / (
-                    wp.abs(cot_2theta) + wp.sqrt(Float64(1.0) + cot_2theta * cot_2theta)
-                )
-                cosine = Float64(1.0) / wp.sqrt(
-                    Float64(1.0) + rotation_tangent * rotation_tangent
-                )
-                sine = rotation_tangent * cosine
-                stretch_squared[i, i] = (
-                    stretch_squared[i, i] - rotation_tangent * off_diagonal
-                )
-                stretch_squared[j, j] = (
-                    stretch_squared[j, j] + rotation_tangent * off_diagonal
-                )
-                stretch_squared[i, j] = Float64(0.0)
-                stretch_squared[j, i] = Float64(0.0)
-                for k in range(3):
-                    if k != i and k != j:  # ruff: ignore[repeated-equality-comparison]  # Warp cannot lower set membership.
-                        xk = stretch_squared[k, i]
-                        yk = stretch_squared[k, j]
-                        val_i = cosine * xk - sine * yk
-                        val_j = sine * xk + cosine * yk
-                        stretch_squared[i, k] = val_i
-                        stretch_squared[k, i] = val_i
-                        stretch_squared[j, k] = val_j
-                        stretch_squared[k, j] = val_j
-                    vx = eigenvectors[k, i]
-                    vy = eigenvectors[k, j]
-                    eigenvectors[k, i] = cosine * vx - sine * vy
-                    eigenvectors[k, j] = sine * vx + cosine * vy
-    log_strain = VoigtVector(Float64(0.0))
-    for k in range(3):
-        principal_strain = Float64(0.5) * wp.log(stretch_squared[k, k])
-        log_strain[0] = (
-            log_strain[0] + principal_strain * eigenvectors[0, k] * eigenvectors[0, k]
-        )
-        log_strain[1] = (
-            log_strain[1] + principal_strain * eigenvectors[1, k] * eigenvectors[1, k]
-        )
-        log_strain[2] = (
-            log_strain[2] + principal_strain * eigenvectors[2, k] * eigenvectors[2, k]
-        )
-        log_strain[3] = (
-            log_strain[3]
-            + Float64(2.0) * principal_strain * eigenvectors[0, k] * eigenvectors[1, k]
-        )
-        log_strain[4] = (
-            log_strain[4]
-            + Float64(2.0) * principal_strain * eigenvectors[0, k] * eigenvectors[2, k]
-        )
-        log_strain[5] = (
-            log_strain[5]
-            + Float64(2.0) * principal_strain * eigenvectors[1, k] * eigenvectors[2, k]
-        )
-    return log_strain
+    strain, _basis, _stretch = _log_strain(deformation_gradient)
+    return strain
 
 
 @wp.func
