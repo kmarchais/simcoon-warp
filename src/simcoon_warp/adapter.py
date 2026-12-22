@@ -15,6 +15,8 @@ if TYPE_CHECKING:
 
 # Simcoon 2.7 infers initialization up to this time if start is omitted.
 _INITIAL_TIME = 1e-9
+# Fedoo passes Simcoon's default logarithmic_R rate even for small strains.
+_DEFAULT_RATE = 3
 
 # Only these Simcoon options have equivalent behavior in the small-strain kernel.
 _DEFAULTS = {
@@ -35,6 +37,12 @@ _DEFAULTS = {
 def _unsupported_option(options: dict[str, object]) -> str | None:
     for name, value in options.items():
         if name == "n_threads":  # Simcoon's CPU thread count only affects fallback.
+            continue
+        if (
+            name == "corate"
+            and isinstance(value, (int, np.integer))
+            and value == _DEFAULT_RATE
+        ):
             continue
         if name == "nshr" and value is None:
             continue

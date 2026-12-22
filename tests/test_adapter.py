@@ -87,7 +87,7 @@ def test_simcoon_increment_and_retry(device: str, exponent: float) -> None:
         expected = sim.umat(**batch, tangent_mode=2)
         original = {k: v.copy() for k, v in batch.items() if isinstance(v, np.ndarray)}
         trial = sw.umat(**batch, device=device, tangent_mode=2)
-        second = umat(*batch.values(), device=device, start=step == 0)
+        second = umat(*batch.values(), device=device, start=step == 0, corate=3)
         for actual, ref, retry in zip(trial, expected, second, strict=True):
             np.testing.assert_array_equal(actual, retry)
             np.testing.assert_allclose(actual, ref, atol=1e-8, rtol=1e-8)
@@ -121,6 +121,7 @@ def test_fallback_is_explicit_and_preserves_simcoon_arguments() -> None:
         {"temp": np.array([293.0])},
         {"F1": np.eye(3)},
         {"kinematic_form": "total"},
+        {"corate": 1},
         {"integrator": "other"},
         {"DR": np.zeros((3, 3, 7))},
         {"props": np.ones((6, 7))},
