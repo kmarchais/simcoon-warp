@@ -30,11 +30,18 @@ ignore = [
     "missing-copyright-notice",
 ]
 
+[tool.ruff.lint.flake8-import-conventions]
+extend-aliases = { fedoo_warp = "fw", simcoon_warp = "sw" }
+
 [tool.ruff.lint.flake8-type-checking]
 # Warp resolves kernel argument types at registration, even with deferred annotations.
 runtime-evaluated-decorators = ["warp.kernel", "warp.func", "simcoon_warp._typing.kernel"]
 
 [tool.ruff.lint.per-file-ignores]
+# Keep the positional order and keyword spellings of Simcoon's native umat.
+"src/simcoon_warp/adapter.py" = [
+    "too-many-parameters", "too-many-positional-parameters", "non-lowercase-parameter-name",
+]
 # Pytest discovers these as scripts. Test names describe the case, and assertions
 # include exact sentinels, dimensions and private state under test.
 "tests/*.py" = [
