@@ -327,6 +327,171 @@ def _root_hardening(eqp: wp.float64):
     return wp.sqrt(eqp)
 
 
+def j2(
+    scalar: Any,
+    sqrt: Any,
+    vector: Any,
+    matrix: Any,
+    hardening: Any,
+    *,
+    moduli: bool = False,
+) -> Any:
+    r"""Build a J2 point update with a caller-provided hardening law.
+
+    The law solves the consistency equation for the plastic increment and
+    returns both hardening stresses and the final slope. The first two inputs
+    are Young's modulus and Poisson's ratio unless ``moduli`` selects K and G.
+    """
+
+    def update(
+        strain: Any,
+        old_strain: Any,
+        old_stress: Any,
+        previous: Any,
+        plastic_old: Any,
+        props: Any,
+    ):
+        one = scalar(1.0)
+        two = scalar(2.0)
+        three = scalar(3.0)
+        if moduli:
+            bulk = props[0]
+            shear = props[1]
+        else:
+            shear = props[0] / (two * (one + props[1]))
+            bulk = props[0] / (three * (one - two * props[1]))
+        mean = (strain[0] + strain[1] + strain[2]) / three
+        trial = vector()
+        norm_sq = scalar(0.0)
+        for i in range(3):
+            trial[i] = two * shear * (strain[i] - plastic_old[i] - mean)
+            trial[i + 3] = shear * (strain[i + 3] - plastic_old[i + 3])
+            norm_sq += trial[i] * trial[i] + two * trial[i + 3] * trial[i + 3]
+        mises = sqrt(scalar(1.5) * norm_sq)
+        old_strength, new_strength, slope, delta = hardening(
+            mises, previous, three * shear, props
+        )
+        flow = scalar(0.0)
+        rank = scalar(0.0)
+        if delta > scalar(0.0):
+            flow = three * delta / mises
+            rank = (
+                three
+                * shear
+                * (one / (one + slope / (three * shear)) - shear * flow)
+                / (mises * mises)
+            )
+        scale = one - shear * flow
+        stress = vector()
+        plastic = vector()
+        for i in range(3):
+            stress[i] = scale * trial[i] + three * bulk * mean
+            stress[i + 3] = scale * trial[i + 3]
+            plastic[i] = plastic_old[i] + scalar(0.5) * flow * trial[i]
+            plastic[i + 3] = plastic_old[i + 3] + flow * trial[i + 3]
+        effective = shear * scale
+        lame = bulk - two * effective / three
+        tangent = matrix()
+        total = scalar(0.0)
+        inelastic = scalar(0.0)
+        for i in range(6):
+            average = scalar(0.5) * (old_stress[i] + stress[i])
+            total += average * (strain[i] - old_strain[i])
+            inelastic += average * (plastic[i] - plastic_old[i])
+            for j in range(6):
+                entry = lame if i < 3 and j < 3 else scalar(0.0)
+                if i == j:
+                    entry += two * effective if i < 3 else effective
+                tangent[i, j] = entry - rank * trial[i] * trial[j]
+        stored = scalar(0.5) * (old_strength + new_strength) * delta
+        return (
+            stress,
+            previous + delta,
+            plastic,
+            tangent,
+            total,
+            total - inelastic,
+            stored,
+            inelastic - stored,
+        )
+
+    return update
+
+
+_Moduli = wp.types.vector(5, Float64)
+
+
+@wp.func
+def _epicp_hardening(
+    mises: Float64, previous: Float64, three_shear: Float64, props: _Moduli
+):
+    two = Float64(2.0)
+    yield_stress = props[2]
+    hardening_modulus = props[3]
+    sqrt_hardening = props[4] != Float64(0.0)
+    previous_hardening = _root_hardening(previous) if sqrt_hardening else previous
+    yield_value = mises - yield_stress - hardening_modulus * previous_hardening
+    delta_p = Float64(0.0)
+    hardening_slope = hardening_modulus
+    if yield_value > Float64(0.0):
+        if not sqrt_hardening:
+            delta_p = yield_value / (three_shear + hardening_modulus)
+        elif previous < Float64(1.0e-6) and mises - yield_stress <= three_shear * (
+            Float64(1.0e-6) - previous
+        ) + hardening_modulus * Float64(0.001):
+            # Smaller root in the quadratic continuation. Rationalize to avoid
+            # subtracting nearly equal numbers for tiny plastic increments.
+            linear_term = three_shear + hardening_modulus * (
+                Float64(1500.0) - Float64(1.0e9) * previous
+            )
+            delta_p = (
+                two
+                * yield_value
+                / (
+                    linear_term
+                    + wp.sqrt(
+                        linear_term * linear_term
+                        - Float64(2.0e9) * hardening_modulus * yield_value
+                    )
+                )
+            )
+            hardening_slope = hardening_modulus * (
+                Float64(1500.0) - Float64(1.0e9) * (previous + delta_p)
+            )
+        else:
+            previous_root = wp.sqrt(previous)
+            linear_term = two * three_shear * previous_root + hardening_modulus
+            yield_excess = mises - yield_stress - hardening_modulus * previous_root
+            root_increment = (
+                two
+                * yield_excess
+                / (
+                    linear_term
+                    + wp.sqrt(
+                        linear_term * linear_term
+                        + Float64(4.0) * three_shear * yield_excess
+                    )
+                )
+            )
+            delta_p = root_increment * (two * previous_root + root_increment)
+            hardening_slope = hardening_modulus / (
+                two * (previous_root + root_increment)
+            )
+    eqp = previous + delta_p
+    current = _root_hardening(eqp) if sqrt_hardening else eqp
+    return (
+        hardening_modulus * previous_hardening,
+        hardening_modulus * current,
+        hardening_slope,
+        delta_p,
+    )
+
+
+_radial = wp.func(
+    j2(Float64, wp.sqrt, VoigtVector, VoigtMatrix, _epicp_hardening, moduli=True)
+)
+
+
 @wp.func
 def epicp_3d_point(
     strain: VoigtVector,
@@ -352,141 +517,20 @@ def epicp_3d_point(
     uses :math:`h(p)=p`. The square-root option uses the regularization in
     ``_root_hardening``. The tangent uses the slope at the updated strain.
     """
-    three = Float64(3.0)
-    two = Float64(2.0)
-    mean_strain = (strain[0] + strain[1] + strain[2]) / three
-    trial_deviator = VoigtVector(Float64(0.0))
-    dev_norm_sq = Float64(0.0)
-    for j in range(3):
-        normal_stress = (
-            two * shear_modulus * (strain[j] - previous_plastic_strain[j] - mean_strain)
-        )
-        shear_stress = shear_modulus * (strain[j + 3] - previous_plastic_strain[j + 3])
-        trial_deviator[j] = normal_stress
-        trial_deviator[j + 3] = shear_stress
-        dev_norm_sq += normal_stress * normal_stress + two * shear_stress * shear_stress
-    mises = wp.sqrt(Float64(1.5) * dev_norm_sq)
-    previous_hardening = (
-        _root_hardening(previous_equivalent_strain)
-        if sqrt_hardening
-        else previous_equivalent_strain
+    props = _Moduli(
+        bulk_modulus,
+        shear_modulus,
+        yield_stress,
+        hardening_modulus,
+        Float64(sqrt_hardening),
     )
-    yield_value = mises - yield_stress - hardening_modulus * previous_hardening
-    delta_p = Float64(0.0)
-    eqp = previous_equivalent_strain
-    plastic_strain = previous_plastic_strain
-    radial_scale = Float64(1.0)
-    tangent_scale = Float64(0.0)
-    if yield_value > Float64(0.0):
-        three_shear = three * shear_modulus
-        hardening_slope = hardening_modulus
-        if not sqrt_hardening:
-            delta_p = yield_value / (three_shear + hardening_modulus)
-        elif previous_equivalent_strain < Float64(
-            1.0e-6
-        ) and mises - yield_stress <= three_shear * (
-            Float64(1.0e-6) - previous_equivalent_strain
-        ) + hardening_modulus * Float64(0.001):
-            # Smaller root in the quadratic continuation. Rationalize to avoid
-            # subtracting nearly equal numbers for tiny plastic increments.
-            linear_term = three_shear + hardening_modulus * (
-                Float64(1500.0) - Float64(1.0e9) * previous_equivalent_strain
-            )
-            delta_p = (
-                two
-                * yield_value
-                / (
-                    linear_term
-                    + wp.sqrt(
-                        linear_term * linear_term
-                        - Float64(2.0e9) * hardening_modulus * yield_value
-                    )
-                )
-            )
-            hardening_slope = hardening_modulus * (
-                Float64(1500.0)
-                - Float64(1.0e9) * (previous_equivalent_strain + delta_p)
-            )
-        else:
-            previous_root = wp.sqrt(previous_equivalent_strain)
-            linear_term = two * three_shear * previous_root + hardening_modulus
-            yield_excess = mises - yield_stress - hardening_modulus * previous_root
-            root_increment = (
-                two
-                * yield_excess
-                / (
-                    linear_term
-                    + wp.sqrt(
-                        linear_term * linear_term
-                        + Float64(4.0) * three_shear * yield_excess
-                    )
-                )
-            )
-            delta_p = root_increment * (two * previous_root + root_increment)
-            hardening_slope = hardening_modulus / (
-                two * (previous_root + root_increment)
-            )
-        eqp = previous_equivalent_strain + delta_p
-        flow_scale = three * delta_p / mises
-        radial_scale = Float64(1.0) - shear_modulus * flow_scale
-        tangent_scale = Float64(1.0) / (
-            Float64(1.0) + hardening_slope / three_shear
-        ) - (Float64(1.0) - radial_scale)
-        for j in range(3):
-            plastic_strain[j] = (
-                previous_plastic_strain[j]
-                + Float64(0.5) * flow_scale * trial_deviator[j]
-            )
-            plastic_strain[j + 3] = (
-                previous_plastic_strain[j + 3] + flow_scale * trial_deviator[j + 3]
-            )
-    stress = VoigtVector(Float64(0.0))
-    for j in range(3):
-        stress[j] = (
-            radial_scale * trial_deviator[j] + three * bulk_modulus * mean_strain
-        )
-        stress[j + 3] = radial_scale * trial_deviator[j + 3]
-    effective_shear = shear_modulus * radial_scale
-    lame_lambda = bulk_modulus - two * effective_shear / three
-    rank_coefficient = (
-        (three * shear_modulus * tangent_scale / (mises * mises))
-        if yield_value > Float64(0.0)
-        else Float64(0.0)
-    )
-    tangent = VoigtMatrix(Float64(0.0))
-    for i in range(6):
-        for j in range(6):
-            entry = (lame_lambda if (i < 3 and j < 3) else Float64(0.0)) + (
-                (two * effective_shear if i < 3 else effective_shear)
-                if i == j
-                else Float64(0.0)
-            )
-            entry -= rank_coefficient * trial_deviator[i] * trial_deviator[j]
-            tangent[i, j] = entry
-    total_work = Float64(0.0)
-    plastic_work = Float64(0.0)
-    for k in range(6):
-        average_stress = Float64(0.5) * (previous_stress[k] + stress[k])
-        total_work += average_stress * (strain[k] - previous_strain[k])
-        plastic_work += average_stress * (
-            plastic_strain[k] - previous_plastic_strain[k]
-        )
-    current_hardening = _root_hardening(eqp) if sqrt_hardening else eqp
-    stored_work = (
-        Float64(0.5)
-        * hardening_modulus
-        * (previous_hardening + current_hardening)
-        * delta_p
-    )
-    return (
-        stress,
-        eqp,
-        plastic_strain,
-        tangent,
-        total_work,
-        total_work - plastic_work,
-        stored_work,
-        plastic_work - stored_work,
+    return _radial(
+        strain,
+        previous_strain,
+        previous_stress,
+        previous_equivalent_strain,
+        previous_plastic_strain,
+        props,
     )
 
 
