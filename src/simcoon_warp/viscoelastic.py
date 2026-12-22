@@ -117,7 +117,19 @@ def visco_point_update(
     work_new: Scalars,
     write_trial: int,
 ) -> Tensor3D:
-    """Evaluate closed-form Zener or generalized Maxwell stress and optional state."""
+    r"""Evaluate closed-form Zener or generalized Maxwell stress and optional state.
+
+    Each Maxwell branch solves for the viscous strain :math:`v` using the
+    branch stiffness :math:`C_b` and viscosity :math:`D_b`,
+
+    .. math::
+
+        (C_b + D_b/\Delta t)v_{n+1}
+        = C_b\varepsilon_{n+1} + (D_b/\Delta t)v_n.
+
+    For Zener the left side also includes :math:`C_0 v_{n+1}` and the
+    strain term on the right uses the main spring :math:`C_0`.
+    """
     bulk_modulus = coefficients[start, 0]
     shear_modulus = coefficients[start, 1]
     sigma = isotropic_3d(strain, bulk_modulus, shear_modulus)

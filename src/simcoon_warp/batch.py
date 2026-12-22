@@ -44,17 +44,17 @@ def _trial(
     total_strain = VoigtVector()
     previous_strain = VoigtVector()
     initial_stress = VoigtVector()
-    previous_plastic_strain = VoigtVector()
+    plastic_old = VoigtVector()
     for component in range(6):
         previous_strain[component] = strain[point, component]
         total_strain[component] = (
             previous_strain[component] + strain_increment[point, component]
         )
         initial_stress[component] = previous_stress[point, component]
-        previous_plastic_strain[component] = previous_state[point, component + 2]
+        plastic_old[component] = previous_state[point, component + 2]
     (
         stress,
-        equivalent_plastic_strain,
+        eqp,
         plastic_strain,
         tangent,
         total_work,
@@ -66,7 +66,7 @@ def _trial(
         previous_strain,
         initial_stress,
         previous_state[point, 1],
-        previous_plastic_strain,
+        plastic_old,
         bulk_modulus,
         shear_modulus,
         yield_stress,
@@ -74,7 +74,7 @@ def _trial(
         sqrt_hardening,
     )
     next_state[point, 0] = previous_state[point, 0]
-    next_state[point, 1] = equivalent_plastic_strain
+    next_state[point, 1] = eqp
     for component in range(6):
         next_stress[point, component] = stress[component]
         next_state[point, component + 2] = plastic_strain[component]

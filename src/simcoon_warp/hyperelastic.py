@@ -45,19 +45,12 @@ def hencky_log_strain(deformation_gradient: Tensor3D) -> VoigtVector:
                 off_diagonal = stretch_squared[i, j]
                 if wp.abs(off_diagonal) < Float64(1e-16):
                     continue
-                cotangent_double_angle = (
-                    stretch_squared[j, j] - stretch_squared[i, i]
-                ) / (Float64(2.0) * off_diagonal)
-                sign = (
-                    Float64(1.0)
-                    if cotangent_double_angle >= Float64(0.0)
-                    else Float64(-1.0)
+                cot_2theta = (stretch_squared[j, j] - stretch_squared[i, i]) / (
+                    Float64(2.0) * off_diagonal
                 )
+                sign = Float64(1.0) if cot_2theta >= Float64(0.0) else Float64(-1.0)
                 rotation_tangent = sign / (
-                    wp.abs(cotangent_double_angle)
-                    + wp.sqrt(
-                        Float64(1.0) + cotangent_double_angle * cotangent_double_angle
-                    )
+                    wp.abs(cot_2theta) + wp.sqrt(Float64(1.0) + cot_2theta * cot_2theta)
                 )
                 cosine = Float64(1.0) / wp.sqrt(
                     Float64(1.0) + rotation_tangent * rotation_tangent
@@ -116,7 +109,17 @@ def hencky_log_strain(deformation_gradient: Tensor3D) -> VoigtVector:
 def neohc_cauchy_and_pk1(
     shear_modulus: Float64, bulk_modulus: Float64, deformation_gradient: Tensor3D
 ):
-    """Return (ok, cauchy_voigt, pk1_mat, invT_mat, J, mu_bar, v_vol, tr_b)."""
+    r"""Return Cauchy and first Piola stresses and the factors for the tangent.
+
+    For :math:`J=\det F>0` and :math:`B=FF^\mathsf{T}` (``b_left``),
+
+    .. math::
+
+        \sigma=\mu J^{-5/3}\mathrm{dev}(B)+K\log(J)I,\qquad
+        P=J\sigma F^{-\mathsf{T}}.
+
+    The first return value is zero for an inadmissible deformation.
+    """
     jacobian = wp.determinant(deformation_gradient)
     if not (jacobian > Float64(0.0)):
         return (
@@ -129,33 +132,21 @@ def neohc_cauchy_and_pk1(
             Float64(0.0),
             Float64(0.0),
         )
-    left_cauchy_green = deformation_gradient * wp.transpose(deformation_gradient)
-    trace = left_cauchy_green[0, 0] + left_cauchy_green[1, 1] + left_cauchy_green[2, 2]
+    b_left = deformation_gradient * wp.transpose(deformation_gradient)
+    trace = b_left[0, 0] + b_left[1, 1] + b_left[2, 2]
     scaled_shear = shear_modulus * wp.pow(jacobian, Float64(-2.0) / Float64(3.0))
-    volumetric_stress = bulk_modulus * jacobian * wp.log(jacobian)
+    vol_stress = bulk_modulus * jacobian * wp.log(jacobian)
     inverse_transpose = wp.transpose(wp.inverse(deformation_gradient))
     first_piola = deformation_gradient * scaled_shear + inverse_transpose * (
-        volumetric_stress - scaled_shear * trace / Float64(3.0)
+        vol_stress - scaled_shear * trace / Float64(3.0)
     )
     cauchy = VoigtVector(
-        (
-            scaled_shear * (left_cauchy_green[0, 0] - trace / Float64(3.0))
-            + volumetric_stress
-        )
-        / jacobian,
-        (
-            scaled_shear * (left_cauchy_green[1, 1] - trace / Float64(3.0))
-            + volumetric_stress
-        )
-        / jacobian,
-        (
-            scaled_shear * (left_cauchy_green[2, 2] - trace / Float64(3.0))
-            + volumetric_stress
-        )
-        / jacobian,
-        (scaled_shear * left_cauchy_green[0, 1]) / jacobian,
-        (scaled_shear * left_cauchy_green[0, 2]) / jacobian,
-        (scaled_shear * left_cauchy_green[1, 2]) / jacobian,
+        (scaled_shear * (b_left[0, 0] - trace / Float64(3.0)) + vol_stress) / jacobian,
+        (scaled_shear * (b_left[1, 1] - trace / Float64(3.0)) + vol_stress) / jacobian,
+        (scaled_shear * (b_left[2, 2] - trace / Float64(3.0)) + vol_stress) / jacobian,
+        (scaled_shear * b_left[0, 1]) / jacobian,
+        (scaled_shear * b_left[0, 2]) / jacobian,
+        (scaled_shear * b_left[1, 2]) / jacobian,
     )
     return (
         1,
@@ -164,7 +155,7 @@ def neohc_cauchy_and_pk1(
         inverse_transpose,
         jacobian,
         scaled_shear,
-        volumetric_stress,
+        vol_stress,
         trace,
     )
 
@@ -177,46 +168,34 @@ def neohc_work_increment(
     previous_gradient: Tensor3D,
     strain_increment: VoigtVector,
 ) -> Float64:
-    """Elastic work increment in reference log-strain frame matching Simcoon NEOHC."""
+    r"""Integrate elastic work using the reference log-strain frame.
+
+    For :math:`C=F^\mathsf{T} F` (``c_right``), the Hencky strain is
+    :math:`E_H=\tfrac12\log C`. Use the rotated Kirchhoff stress at both
+    endpoints, :math:`\Delta W=\tfrac12(\tau_n+\tau_{n+1}):\Delta E_H`.
+    """
     jacobian = wp.determinant(deformation_gradient)
     previous_jacobian = wp.determinant(previous_gradient)
-    right_cauchy_green = wp.transpose(deformation_gradient) * deformation_gradient
-    previous_cauchy_green = wp.transpose(previous_gradient) * previous_gradient
-    trace = (
-        right_cauchy_green[0, 0] + right_cauchy_green[1, 1] + right_cauchy_green[2, 2]
-    )
-    previous_trace = (
-        previous_cauchy_green[0, 0]
-        + previous_cauchy_green[1, 1]
-        + previous_cauchy_green[2, 2]
-    )
+    c_right = wp.transpose(deformation_gradient) * deformation_gradient
+    c_right_old = wp.transpose(previous_gradient) * previous_gradient
+    trace = c_right[0, 0] + c_right[1, 1] + c_right[2, 2]
+    previous_trace = c_right_old[0, 0] + c_right_old[1, 1] + c_right_old[2, 2]
     mu = shear_modulus * wp.pow(jacobian, Float64(-2.0) / Float64(3.0))
     mu0_bar = shear_modulus * wp.pow(previous_jacobian, Float64(-2.0) / Float64(3.0))
-    volumetric_stress = bulk_modulus * jacobian * wp.log(jacobian)
-    previous_volumetric_stress = (
-        bulk_modulus * previous_jacobian * wp.log(previous_jacobian)
-    )
-    t00 = mu * (right_cauchy_green[0, 0] - trace / Float64(3.0)) + volumetric_stress
-    t11 = mu * (right_cauchy_green[1, 1] - trace / Float64(3.0)) + volumetric_stress
-    t22 = mu * (right_cauchy_green[2, 2] - trace / Float64(3.0)) + volumetric_stress
-    t01 = mu * right_cauchy_green[0, 1]
-    t02 = mu * right_cauchy_green[0, 2]
-    t12 = mu * right_cauchy_green[1, 2]
-    s00 = (
-        mu0_bar * (previous_cauchy_green[0, 0] - previous_trace / Float64(3.0))
-        + previous_volumetric_stress
-    )
-    s11 = (
-        mu0_bar * (previous_cauchy_green[1, 1] - previous_trace / Float64(3.0))
-        + previous_volumetric_stress
-    )
-    s22 = (
-        mu0_bar * (previous_cauchy_green[2, 2] - previous_trace / Float64(3.0))
-        + previous_volumetric_stress
-    )
-    s01 = mu0_bar * previous_cauchy_green[0, 1]
-    s02 = mu0_bar * previous_cauchy_green[0, 2]
-    s12 = mu0_bar * previous_cauchy_green[1, 2]
+    vol_stress = bulk_modulus * jacobian * wp.log(jacobian)
+    vol_stress_old = bulk_modulus * previous_jacobian * wp.log(previous_jacobian)
+    t00 = mu * (c_right[0, 0] - trace / Float64(3.0)) + vol_stress
+    t11 = mu * (c_right[1, 1] - trace / Float64(3.0)) + vol_stress
+    t22 = mu * (c_right[2, 2] - trace / Float64(3.0)) + vol_stress
+    t01 = mu * c_right[0, 1]
+    t02 = mu * c_right[0, 2]
+    t12 = mu * c_right[1, 2]
+    s00 = mu0_bar * (c_right_old[0, 0] - previous_trace / Float64(3.0)) + vol_stress_old
+    s11 = mu0_bar * (c_right_old[1, 1] - previous_trace / Float64(3.0)) + vol_stress_old
+    s22 = mu0_bar * (c_right_old[2, 2] - previous_trace / Float64(3.0)) + vol_stress_old
+    s01 = mu0_bar * c_right_old[0, 1]
+    s02 = mu0_bar * c_right_old[0, 2]
+    s12 = mu0_bar * c_right_old[1, 2]
     return Float64(0.5) * (
         (t00 + s00) * strain_increment[0]
         + (t11 + s11) * strain_increment[1]
@@ -234,28 +213,28 @@ def neohc_material_tangent(
     """Material tangent dS/dE in Voigt order matching Simcoon NEOHC."""
     jacobian = wp.determinant(deformation_gradient)
     inverse_gradient = wp.inverse(deformation_gradient)
-    inverse_cauchy_green = inverse_gradient * wp.transpose(inverse_gradient)  # ty: ignore[unsupported-operator]
-    left_cauchy_green = deformation_gradient * wp.transpose(deformation_gradient)
-    trace = left_cauchy_green[0, 0] + left_cauchy_green[1, 1] + left_cauchy_green[2, 2]
+    c_inv = inverse_gradient * wp.transpose(inverse_gradient)  # ty: ignore[unsupported-operator]
+    b_left = deformation_gradient * wp.transpose(deformation_gradient)
+    trace = b_left[0, 0] + b_left[1, 1] + b_left[2, 2]
     scaled_shear = shear_modulus * wp.pow(jacobian, Float64(-2.0) / Float64(3.0))
-    volumetric_stress = bulk_modulus * jacobian * wp.log(jacobian)
+    vol_stress = bulk_modulus * jacobian * wp.log(jacobian)
     c_bulk = (
-        volumetric_stress
+        vol_stress
         + bulk_modulus * jacobian
         + Float64(2.0) * scaled_shear * trace / Float64(9.0)
     )
-    c_iso = scaled_shear * trace / Float64(3.0) - volumetric_stress
+    c_iso = scaled_shear * trace / Float64(3.0) - vol_stress
     tangent = VoigtMatrix(Float64(0.0))
     voigt_rows = VoigtIndices(0, 1, 2, 0, 0, 1)
     voigt_columns = VoigtIndices(0, 1, 2, 1, 2, 2)
     for r in range(6):
         i = voigt_rows[r]
         tensor_column = voigt_columns[r]
-        inverse_row = inverse_cauchy_green[i, tensor_column]
+        inverse_row = c_inv[i, tensor_column]
         for s in range(6):
             k = voigt_rows[s]
             m = voigt_columns[s]
-            inverse_column = inverse_cauchy_green[k, m]
+            inverse_column = c_inv[k, m]
             diag_r = inverse_column if i == tensor_column else Float64(0.0)
             diag_s = inverse_row if k == m else Float64(0.0)
             tangent[r, s] = (
@@ -263,9 +242,8 @@ def neohc_material_tangent(
                 - (Float64(2.0) * scaled_shear / Float64(3.0)) * (diag_r + diag_s)
                 + c_iso
                 * (
-                    inverse_cauchy_green[i, k] * inverse_cauchy_green[tensor_column, m]
-                    + inverse_cauchy_green[i, m]
-                    * inverse_cauchy_green[tensor_column, k]
+                    c_inv[i, k] * c_inv[tensor_column, m]
+                    + c_inv[i, m] * c_inv[tensor_column, k]
                 )
             )
     return tangent
@@ -337,7 +315,7 @@ def neohc_trial(
     old_gradient = checked_field("F_old", F_old, (point_count, 3, 3))
     work_old = checked_field("work_old", work_old, (4, point_count))
     gradient_device = wp.array(new_gradient, dtype=Tensor3D, device=device)
-    previous_gradient_device = wp.array(old_gradient, dtype=Tensor3D, device=device)
+    grad_old_dev = wp.array(old_gradient, dtype=Tensor3D, device=device)
     previous_work = wp.array(work_old, dtype=Float64, device=device)
     stress_device = wp.empty((6, point_count), dtype=Float64, device=device)
     strain_device = wp.empty((6, point_count), dtype=Float64, device=device)
@@ -351,7 +329,7 @@ def neohc_trial(
             Float64(parameters[0]),
             Float64(parameters[1]),
             gradient_device,
-            previous_gradient_device,
+            grad_old_dev,
             previous_work,
             stress_device,
             strain_device,

@@ -28,32 +28,49 @@ def _epcha_primal(
     young_modulus: Float64,
     poisson_ratio: Float64,
     yield_stress: Float64,
-    saturation_stress: Float64,
-    saturation_rate: Float64,
-    kinematic_modulus_1: Float64,
-    recovery_rate_1: Float64,
-    kinematic_modulus_2: Float64,
-    recovery_rate_2: Float64,
-    previous_strain: VoigtVector,
-    strain_increment: VoigtVector,
-    previous_equivalent_strain: Float64,
-    previous_plastic_strain: VoigtVector,
-    previous_backstrain_1: VoigtVector,
-    previous_backstrain_2: VoigtVector,
+    sat_stress: Float64,
+    sat_rate: Float64,
+    kin_mod_1: Float64,
+    recovery_1: Float64,
+    kin_mod_2: Float64,
+    recovery_2: Float64,
+    strain_old: VoigtVector,
+    delta_strain: VoigtVector,
+    eqp_old: Float64,
+    plastic_old: VoigtVector,
+    backstrain_1_old: VoigtVector,
+    backstrain_2_old: VoigtVector,
 ):
-    """Cutting-plane Fischer-Burmeister return map matching Simcoon EPCHA."""
-    shear_modulus = young_modulus / (Float64(2.0) * (Float64(1.0) + poisson_ratio))
+    r"""Return the Chaboche trial state with two backstresses.
+
+    Let :math:`p` (``eqp``) denote accumulated equivalent plastic strain.
+    For backstrains :math:`\alpha_i` and backstresses :math:`X_i=2C_i\alpha_i/3`,
+    the yield function and the backstrain update are
+
+    .. math::
+
+        s = \mathrm{dev}(\sigma-X_1-X_2), \quad q=\sqrt{3s:s/2},
+        \qquad f=q-\sigma_y-Q(1-e^{-bp}),
+
+        \delta\alpha_i=\delta p\,(3s/(2q)-\gamma_i\alpha_i).
+
+    Here :math:`Q,b` govern saturation and :math:`C_i,\gamma_i` govern
+    kinematic hardening and recovery. The Fischer-Burmeister residual
+    :math:`\sqrt{f^2+z^2}+f-z` uses :math:`z=D\Delta p`, with :math:`D` the
+    local plastic modulus. Strain vectors store engineering shear.
+    """
+    shear = young_modulus / (Float64(2.0) * (Float64(1.0) + poisson_ratio))
     lame_lambda = (
         Float64(2.0)
-        * shear_modulus
+        * shear
         * poisson_ratio
         / (Float64(1.0) - Float64(2.0) * poisson_ratio)
     )
-    equivalent_strain = previous_equivalent_strain
-    plastic_strain = previous_plastic_strain
-    backstrain_1 = previous_backstrain_1
-    backstrain_2 = previous_backstrain_2
-    plastic_increment = Float64(0.0)
+    eqp = eqp_old
+    plastic_strain = plastic_old
+    backstrain_1 = backstrain_1_old
+    backstrain_2 = backstrain_2_old
+    delta_p = Float64(0.0)
     denominator = Float64(0.0)
     success = wp.int32(1)  # Mutable loop flag in Warp codegen.
     direction = VoigtVector(Float64(0.0))
@@ -61,22 +78,19 @@ def _epcha_primal(
 
     for iteration in range(_RETURN_ITERATIONS):
         elastic_trace = (
-            (previous_strain[0] + strain_increment[0] - plastic_strain[0])
-            + (previous_strain[1] + strain_increment[1] - plastic_strain[1])
-            + (previous_strain[2] + strain_increment[2] - plastic_strain[2])
+            (strain_old[0] + delta_strain[0] - plastic_strain[0])
+            + (strain_old[1] + delta_strain[1] - plastic_strain[1])
+            + (strain_old[2] + delta_strain[2] - plastic_strain[2])
         )
         mean_stress = Float64(0.0)
         for k in range(6):
             shear_weight = Float64(1.0) if k < 3 else Float64(0.5)
-            stress_component = Float64(2.0) * shear_modulus * shear_weight * (
-                previous_strain[k] + strain_increment[k] - plastic_strain[k]
+            sigma_k = Float64(2.0) * shear * shear_weight * (
+                strain_old[k] + delta_strain[k] - plastic_strain[k]
             ) + (lame_lambda * elastic_trace if k < 3 else Float64(0.0))
-            stress[k] = stress_component
-            shifted_stress = stress_component - (
-                Float64(2.0) / Float64(3.0)
-            ) * shear_weight * (
-                kinematic_modulus_1 * backstrain_1[k]
-                + kinematic_modulus_2 * backstrain_2[k]
+            stress[k] = sigma_k
+            shifted_stress = sigma_k - (Float64(2.0) / Float64(3.0)) * shear_weight * (
+                kin_mod_1 * backstrain_1[k] + kin_mod_2 * backstrain_2[k]
             )
             direction[k] = shifted_stress
             if k < 3:
@@ -88,62 +102,51 @@ def _epcha_primal(
             norm_squared += (
                 component * component * (Float64(1.0) if k < 3 else Float64(2.0))
             )
-        equivalent_stress = wp.sqrt(Float64(1.5) * norm_squared)
-        exp_val = wp.exp(-saturation_rate * equivalent_strain)
-        yield_function = (
-            equivalent_stress
-            - yield_stress
-            - saturation_stress * (Float64(1.0) - exp_val)
-        )
-        if plastic_increment == Float64(0.0) and yield_function <= Float64(0.0):
+        mises = wp.sqrt(Float64(1.5) * norm_squared)
+        decay = wp.exp(-sat_rate * eqp)
+        yield_value = mises - yield_stress - sat_stress * (Float64(1.0) - decay)
+        if delta_p == Float64(0.0) and yield_value <= Float64(0.0):
             break
-        if not (equivalent_stress > Float64(0.0)):
+        if not (mises > Float64(0.0)):
             success = 0
             break
-        denominator = (
-            Float64(3.0) * shear_modulus + saturation_stress * saturation_rate * exp_val
-        )
+        denominator = Float64(3.0) * shear + sat_stress * sat_rate * decay
         for k in range(6):
             shear_weight = Float64(1.0) if k < 3 else Float64(0.5)
-            component = direction[k] * (
-                Float64(1.5) / (shear_weight * equivalent_stress)
-            )
+            component = direction[k] * (Float64(1.5) / (shear_weight * mises))
             direction[k] = component
             denominator += (
                 (Float64(2.0) / Float64(3.0))
-                * kinematic_modulus_1
+                * kin_mod_1
                 * component
                 * shear_weight
-                * (component - recovery_rate_1 * backstrain_1[k])
+                * (component - recovery_1 * backstrain_1[k])
             )
             denominator += (
                 (Float64(2.0) / Float64(3.0))
-                * kinematic_modulus_2
+                * kin_mod_2
                 * component
                 * shear_weight
-                * (component - recovery_rate_2 * backstrain_2[k])
+                * (component - recovery_2 * backstrain_2[k])
             )
-        scaled_increment = plastic_increment * denominator
-        residual_norm = wp.sqrt(
-            yield_function * yield_function + scaled_increment * scaled_increment
-        )
+        scaled_dp = delta_p * denominator
+        residual_norm = wp.sqrt(yield_value * yield_value + scaled_dp * scaled_dp)
         if residual_norm == Float64(0.0):
             break
-        residual = residual_norm + yield_function - scaled_increment
+        residual = residual_norm + yield_value - scaled_dp
         correction = residual / (
-            denominator
-            * (Float64(2.0) + (yield_function - scaled_increment) / residual_norm)
+            denominator * (Float64(2.0) + (yield_value - scaled_dp) / residual_norm)
         )
-        plastic_increment += correction
-        equivalent_strain += correction
+        delta_p += correction
+        eqp += correction
         for k in range(6):
             component = direction[k]
             plastic_strain[k] = plastic_strain[k] + correction * component
             backstrain_1[k] = backstrain_1[k] + correction * (
-                component - recovery_rate_1 * backstrain_1[k]
+                component - recovery_1 * backstrain_1[k]
             )
             backstrain_2[k] = backstrain_2[k] + correction * (
-                component - recovery_rate_2 * backstrain_2[k]
+                component - recovery_2 * backstrain_2[k]
             )
         if wp.abs(residual) < Float64(1e-9) * yield_stress:
             break
@@ -151,22 +154,22 @@ def _epcha_primal(
             success = 0
 
     elastic_trace = (
-        (previous_strain[0] + strain_increment[0] - plastic_strain[0])
-        + (previous_strain[1] + strain_increment[1] - plastic_strain[1])
-        + (previous_strain[2] + strain_increment[2] - plastic_strain[2])
+        (strain_old[0] + delta_strain[0] - plastic_strain[0])
+        + (strain_old[1] + delta_strain[1] - plastic_strain[1])
+        + (strain_old[2] + delta_strain[2] - plastic_strain[2])
     )
     for k in range(6):
-        stress[k] = (Float64(2.0) * shear_modulus if k < 3 else shear_modulus) * (
-            previous_strain[k] + strain_increment[k] - plastic_strain[k]
+        stress[k] = (Float64(2.0) * shear if k < 3 else shear) * (
+            strain_old[k] + delta_strain[k] - plastic_strain[k]
         ) + (lame_lambda * elastic_trace if k < 3 else Float64(0.0))
     return (
         success,
-        equivalent_strain,
+        eqp,
         plastic_strain,
         backstrain_1,
         backstrain_2,
         stress,
-        plastic_increment,
+        delta_p,
         denominator,
         direction,
     )
@@ -177,81 +180,76 @@ def _epcha_dual_col(
     young_modulus: Float64,
     poisson_ratio: Float64,
     yield_stress: Float64,
-    saturation_stress: Float64,
-    saturation_rate: Float64,
-    kinematic_modulus_1: Float64,
-    recovery_rate_1: Float64,
-    kinematic_modulus_2: Float64,
-    recovery_rate_2: Float64,
-    previous_strain: VoigtVector,
-    strain_increment: VoigtVector,
-    previous_equivalent_strain: Float64,
-    previous_plastic_strain: VoigtVector,
-    previous_backstrain_1: VoigtVector,
-    previous_backstrain_2: VoigtVector,
+    sat_stress: Float64,
+    sat_rate: Float64,
+    kin_mod_1: Float64,
+    recovery_1: Float64,
+    kin_mod_2: Float64,
+    recovery_2: Float64,
+    strain_old: VoigtVector,
+    delta_strain: VoigtVector,
+    eqp_old: Float64,
+    plastic_old: VoigtVector,
+    backstrain_1_old: VoigtVector,
+    backstrain_2_old: VoigtVector,
     col: int,
 ):
-    """Differentiate the return map with respect to one strain component.
+    r"""Differentiate the same cutting-plane iterations for column ``col``.
 
-    Each d_ variable tracks the derivative of the matching state or residual
-    with respect to the engineering strain in column col.
+    Seed engineering strain component :math:`j` with a unit perturbation.
+    Each ``d_`` variable tracks that directional derivative. For a correction
+    :math:`c=r/a` we propagate :math:`\partial_j c=(\partial_j r-c\,\partial_j a)/a`.
     """
-    shear_modulus = young_modulus / (Float64(2.0) * (Float64(1.0) + poisson_ratio))
+    shear = young_modulus / (Float64(2.0) * (Float64(1.0) + poisson_ratio))
     lame_lambda = (
         Float64(2.0)
-        * shear_modulus
+        * shear
         * poisson_ratio
         / (Float64(1.0) - Float64(2.0) * poisson_ratio)
     )
-    strain_seed = VoigtVector(Float64(0.0))
-    strain_seed[col] = Float64(1.0)
+    seed = VoigtVector(Float64(0.0))
+    seed[col] = Float64(1.0)
 
-    equivalent_strain = previous_equivalent_strain
-    d_equivalent_strain = Float64(0.0)
-    plastic_strain = previous_plastic_strain
+    eqp = eqp_old
+    d_eqp = Float64(0.0)
+    plastic_strain = plastic_old
     d_plastic_strain = VoigtVector(Float64(0.0))
-    backstrain_1 = previous_backstrain_1
+    backstrain_1 = backstrain_1_old
     d_backstrain_1 = VoigtVector(Float64(0.0))
-    backstrain_2 = previous_backstrain_2
+    backstrain_2 = backstrain_2_old
     d_backstrain_2 = VoigtVector(Float64(0.0))
-    plastic_increment = Float64(0.0)
-    d_plastic_increment = Float64(0.0)
+    delta_p = Float64(0.0)
+    d_delta_p = Float64(0.0)
     direction = VoigtVector(Float64(0.0))
     d_direction = VoigtVector(Float64(0.0))
     success = wp.int32(1)  # Mutable loop flag in Warp codegen.
 
     for iteration in range(_RETURN_ITERATIONS):
         elastic_trace = (
-            (previous_strain[0] + strain_increment[0] - plastic_strain[0])
-            + (previous_strain[1] + strain_increment[1] - plastic_strain[1])
-            + (previous_strain[2] + strain_increment[2] - plastic_strain[2])
+            (strain_old[0] + delta_strain[0] - plastic_strain[0])
+            + (strain_old[1] + delta_strain[1] - plastic_strain[1])
+            + (strain_old[2] + delta_strain[2] - plastic_strain[2])
         )
         d_elastic_trace = (
-            (strain_seed[0] - d_plastic_strain[0])
-            + (strain_seed[1] - d_plastic_strain[1])
-            + (strain_seed[2] - d_plastic_strain[2])
+            (seed[0] - d_plastic_strain[0])
+            + (seed[1] - d_plastic_strain[1])
+            + (seed[2] - d_plastic_strain[2])
         )
         mean_stress = Float64(0.0)
         d_mean_stress = Float64(0.0)
         for k in range(6):
             shear_weight = Float64(1.0) if k < 3 else Float64(0.5)
-            stress_component = Float64(2.0) * shear_modulus * shear_weight * (
-                previous_strain[k] + strain_increment[k] - plastic_strain[k]
+            sigma_k = Float64(2.0) * shear * shear_weight * (
+                strain_old[k] + delta_strain[k] - plastic_strain[k]
             ) + (lame_lambda * elastic_trace if k < 3 else Float64(0.0))
-            d_stress_component = Float64(2.0) * shear_modulus * shear_weight * (
-                strain_seed[k] - d_plastic_strain[k]
+            d_sigma_k = Float64(2.0) * shear * shear_weight * (
+                seed[k] - d_plastic_strain[k]
             ) + (lame_lambda * d_elastic_trace if k < 3 else Float64(0.0))
-            component = stress_component - (
-                Float64(2.0) / Float64(3.0)
-            ) * shear_weight * (
-                kinematic_modulus_1 * backstrain_1[k]
-                + kinematic_modulus_2 * backstrain_2[k]
+            component = sigma_k - (Float64(2.0) / Float64(3.0)) * shear_weight * (
+                kin_mod_1 * backstrain_1[k] + kin_mod_2 * backstrain_2[k]
             )
-            d_component = d_stress_component - (
-                Float64(2.0) / Float64(3.0)
-            ) * shear_weight * (
-                kinematic_modulus_1 * d_backstrain_1[k]
-                + kinematic_modulus_2 * d_backstrain_2[k]
+            d_component = d_sigma_k - (Float64(2.0) / Float64(3.0)) * shear_weight * (
+                kin_mod_1 * d_backstrain_1[k] + kin_mod_2 * d_backstrain_2[k]
             )
             direction[k] = component
             d_direction[k] = d_component
@@ -268,97 +266,85 @@ def _epcha_dual_col(
             norm_weight = Float64(1.0) if k < 3 else Float64(2.0)
             norm_squared += component * component * norm_weight
             d_norm_squared += Float64(2.0) * component * d_component * norm_weight
-        equivalent_stress = wp.sqrt(Float64(1.5) * norm_squared)
-        d_equivalent_stress = (
-            (Float64(1.5) * d_norm_squared) / (Float64(2.0) * equivalent_stress)
-            if equivalent_stress > Float64(0.0)
+        mises = wp.sqrt(Float64(1.5) * norm_squared)
+        d_mises = (
+            (Float64(1.5) * d_norm_squared) / (Float64(2.0) * mises)
+            if mises > Float64(0.0)
             else Float64(0.0)
         )
-        decay = wp.exp(-saturation_rate * equivalent_strain)
-        d_decay = decay * (-saturation_rate * d_equivalent_strain)
-        yield_function = (
-            equivalent_stress
-            - yield_stress
-            - saturation_stress * (Float64(1.0) - decay)
-        )
-        d_yield_function = d_equivalent_stress + saturation_stress * d_decay
-        if plastic_increment == Float64(0.0) and yield_function <= Float64(0.0):
+        decay = wp.exp(-sat_rate * eqp)
+        d_decay = decay * (-sat_rate * d_eqp)
+        yield_value = mises - yield_stress - sat_stress * (Float64(1.0) - decay)
+        d_yield_value = d_mises + sat_stress * d_decay
+        if delta_p == Float64(0.0) and yield_value <= Float64(0.0):
             break
-        if not (equivalent_stress > Float64(0.0)):
+        if not (mises > Float64(0.0)):
             success = 0
             break
-        denominator = (
-            Float64(3.0) * shear_modulus + saturation_stress * saturation_rate * decay
-        )
-        d_denominator = saturation_stress * saturation_rate * d_decay
+        denominator = Float64(3.0) * shear + sat_stress * sat_rate * decay
+        d_denominator = sat_stress * sat_rate * d_decay
         for k in range(6):
             shear_weight = Float64(1.0) if k < 3 else Float64(0.5)
             # Normalize the flow direction and differentiate the same quotient.
             c_scale = Float64(1.5) / shear_weight
-            component = direction[k] * c_scale / equivalent_stress
-            d_component = (
-                d_direction[k] * c_scale - component * d_equivalent_stress
-            ) / equivalent_stress
+            component = direction[k] * c_scale / mises
+            d_component = (d_direction[k] * c_scale - component * d_mises) / mises
             direction[k] = component
             d_direction[k] = d_component
-            term_1 = component - recovery_rate_1 * backstrain_1[k]
-            d_term_1 = d_component - recovery_rate_1 * d_backstrain_1[k]
+            term_1 = component - recovery_1 * backstrain_1[k]
+            d_term_1 = d_component - recovery_1 * d_backstrain_1[k]
             denominator += (
                 (Float64(2.0) / Float64(3.0))
-                * kinematic_modulus_1
+                * kin_mod_1
                 * shear_weight
                 * component
                 * term_1
             )
             d_denominator += (
                 (Float64(2.0) / Float64(3.0))
-                * kinematic_modulus_1
+                * kin_mod_1
                 * shear_weight
                 * (d_component * term_1 + component * d_term_1)
             )
-            term_2 = component - recovery_rate_2 * backstrain_2[k]
-            d_term_2 = d_component - recovery_rate_2 * d_backstrain_2[k]
+            term_2 = component - recovery_2 * backstrain_2[k]
+            d_term_2 = d_component - recovery_2 * d_backstrain_2[k]
             denominator += (
                 (Float64(2.0) / Float64(3.0))
-                * kinematic_modulus_2
+                * kin_mod_2
                 * shear_weight
                 * component
                 * term_2
             )
             d_denominator += (
                 (Float64(2.0) / Float64(3.0))
-                * kinematic_modulus_2
+                * kin_mod_2
                 * shear_weight
                 * (d_component * term_2 + component * d_term_2)
             )
-        scaled_increment = plastic_increment * denominator
-        d_scaled_increment = (
-            d_plastic_increment * denominator + plastic_increment * d_denominator
-        )
-        residual_squared = (
-            yield_function * yield_function + scaled_increment * scaled_increment
-        )
-        residual_norm = wp.sqrt(residual_squared)
+        scaled_dp = delta_p * denominator
+        d_scaled_dp = d_delta_p * denominator + delta_p * d_denominator
+        residual_sq = yield_value * yield_value + scaled_dp * scaled_dp
+        residual_norm = wp.sqrt(residual_sq)
         if residual_norm == Float64(0.0):
             break
         d_residual_norm = (
-            yield_function * d_yield_function + scaled_increment * d_scaled_increment
+            yield_value * d_yield_value + scaled_dp * d_scaled_dp
         ) / residual_norm
-        residual = residual_norm + yield_function - scaled_increment
-        d_residual = d_residual_norm + d_yield_function - d_scaled_increment
+        residual = residual_norm + yield_value - scaled_dp
+        d_residual = d_residual_norm + d_yield_value - d_scaled_dp
         # Differentiate the denominator using the normalized yield residual.
-        qv_pz = (yield_function - scaled_increment) / residual_norm
-        qd_pz = (
-            (d_yield_function - d_scaled_increment) - qv_pz * d_residual_norm
+        ratio = (yield_value - scaled_dp) / residual_norm
+        d_ratio = (
+            (d_yield_value - d_scaled_dp) - ratio * d_residual_norm
         ) / residual_norm
-        dv_tot = denominator * (Float64(2.0) + qv_pz)
-        dd_tot = d_denominator * (Float64(2.0) + qv_pz) + denominator * qd_pz
-        correction = residual / dv_tot
-        d_correction = (d_residual - correction * dd_tot) / dv_tot
-        plastic_increment += correction
-        d_plastic_increment += d_correction
-        equivalent_strain += correction
-        d_equivalent_strain += d_correction
+        divisor = denominator * (Float64(2.0) + ratio)
+        d_divisor = d_denominator * (Float64(2.0) + ratio) + denominator * d_ratio
+        correction = residual / divisor
+        d_correction = (d_residual - correction * d_divisor) / divisor
+        delta_p += correction
+        d_delta_p += d_correction
+        eqp += correction
+        d_eqp += d_correction
         for k in range(6):
             component = direction[k]
             d_component = d_direction[k]
@@ -366,14 +352,14 @@ def _epcha_dual_col(
             d_plastic_strain[k] = d_plastic_strain[k] + (
                 d_correction * component + correction * d_component
             )
-            term_1 = component - recovery_rate_1 * backstrain_1[k]
-            d_term_1 = d_component - recovery_rate_1 * d_backstrain_1[k]
+            term_1 = component - recovery_1 * backstrain_1[k]
+            d_term_1 = d_component - recovery_1 * d_backstrain_1[k]
             backstrain_1[k] = backstrain_1[k] + correction * term_1
             d_backstrain_1[k] = d_backstrain_1[k] + (
                 d_correction * term_1 + correction * d_term_1
             )
-            term_2 = component - recovery_rate_2 * backstrain_2[k]
-            d_term_2 = d_component - recovery_rate_2 * d_backstrain_2[k]
+            term_2 = component - recovery_2 * backstrain_2[k]
+            d_term_2 = d_component - recovery_2 * d_backstrain_2[k]
             backstrain_2[k] = backstrain_2[k] + correction * term_2
             d_backstrain_2[k] = d_backstrain_2[k] + (
                 d_correction * term_2 + correction * d_term_2
@@ -384,14 +370,14 @@ def _epcha_dual_col(
             success = 0
 
     d_elastic_trace = (
-        (strain_seed[0] - d_plastic_strain[0])
-        + (strain_seed[1] - d_plastic_strain[1])
-        + (strain_seed[2] - d_plastic_strain[2])
+        (seed[0] - d_plastic_strain[0])
+        + (seed[1] - d_plastic_strain[1])
+        + (seed[2] - d_plastic_strain[2])
     )
     ds_col = VoigtVector(Float64(0.0))
     for k in range(6):
-        ds_col[k] = (Float64(2.0) * shear_modulus if k < 3 else shear_modulus) * (
-            strain_seed[k] - d_plastic_strain[k]
+        ds_col[k] = (Float64(2.0) * shear if k < 3 else shear) * (
+            seed[k] - d_plastic_strain[k]
         ) + (lame_lambda * d_elastic_trace if k < 3 else Float64(0.0))
     return success, ds_col
 
@@ -416,11 +402,16 @@ def epcha_consistent_tangent(
     plastic_increment: Float64,
     symmetrize: int,
 ):
-    """Return (ok, 6x6 algorithmic tangent) matching Simcoon EPCHA."""
-    shear_modulus = young_modulus / (Float64(2.0) * (Float64(1.0) + poisson_ratio))
+    r"""Return the success flag and the algorithmic tangent.
+
+    Column :math:`j` is :math:`\partial\sigma_{n+1}/\partial\varepsilon_j`
+    at fixed committed history. Elastic steps use the isotropic stiffness.
+    With ``symmetrize`` the result is :math:`(C+C^\mathsf{T})/2`.
+    """
+    shear = young_modulus / (Float64(2.0) * (Float64(1.0) + poisson_ratio))
     lame_lambda = (
         Float64(2.0)
-        * shear_modulus
+        * shear
         * poisson_ratio
         / (Float64(1.0) - Float64(2.0) * poisson_ratio)
     )
@@ -431,7 +422,7 @@ def epcha_consistent_tangent(
                 entry = (
                     lame_lambda if (k < 3 and tensor_column < 3) else Float64(0.0)
                 ) + (
-                    (Float64(2.0) * shear_modulus if k < 3 else shear_modulus)
+                    (Float64(2.0) * shear if k < 3 else shear)
                     if k == tensor_column
                     else Float64(0.0)
                 )
@@ -507,7 +498,7 @@ def epcha_work_increments(
             backstrain_2[k] * backstrain_2[k]
             - previous_backstrain_2[k] * previous_backstrain_2[k]
         )
-    plastic_increment = equivalent_strain - previous_equivalent_strain
+    delta_p = equivalent_strain - previous_equivalent_strain
     isotropic_work = (
         Float64(0.5)
         * saturation_stress
@@ -516,7 +507,7 @@ def epcha_work_increments(
             - wp.exp(-saturation_rate * previous_equivalent_strain)
             - wp.exp(-saturation_rate * equivalent_strain)
         )
-        * plastic_increment
+        * delta_p
     )
     return (
         total_work,
@@ -529,8 +520,8 @@ def epcha_work_increments(
 @kernel
 def _epcha_batch_kernel(
     props: Array1D,
-    previous_strain: Array2D,
-    strain_increment: Array2D,
+    strain_old: Array2D,
+    delta_strain: Array2D,
     previous_stress: Array2D,
     previous_state: Array2D,
     previous_work: Array2D,
@@ -543,20 +534,20 @@ def _epcha_batch_kernel(
 ) -> None:
     point = wp.tid()
     initial_strain = VoigtVector(
-        previous_strain[0, point],
-        previous_strain[1, point],
-        previous_strain[2, point],
-        previous_strain[3, point],
-        previous_strain[4, point],
-        previous_strain[5, point],
+        strain_old[0, point],
+        strain_old[1, point],
+        strain_old[2, point],
+        strain_old[3, point],
+        strain_old[4, point],
+        strain_old[5, point],
     )
     increment = VoigtVector(
-        strain_increment[0, point],
-        strain_increment[1, point],
-        strain_increment[2, point],
-        strain_increment[3, point],
-        strain_increment[4, point],
-        strain_increment[5, point],
+        delta_strain[0, point],
+        delta_strain[1, point],
+        delta_strain[2, point],
+        delta_strain[3, point],
+        delta_strain[4, point],
+        delta_strain[5, point],
     )
     initial_stress = VoigtVector(
         previous_stress[0, point],
@@ -566,7 +557,7 @@ def _epcha_batch_kernel(
         previous_stress[4, point],
         previous_stress[5, point],
     )
-    initial_plastic_strain = VoigtVector(
+    plastic_old = VoigtVector(
         previous_state[2, point],
         previous_state[3, point],
         previous_state[4, point],
@@ -574,7 +565,7 @@ def _epcha_batch_kernel(
         previous_state[6, point],
         previous_state[7, point],
     )
-    initial_backstrain_1 = VoigtVector(
+    backstrain_1_old = VoigtVector(
         previous_state[8, point],
         previous_state[9, point],
         previous_state[10, point],
@@ -582,7 +573,7 @@ def _epcha_batch_kernel(
         previous_state[12, point],
         previous_state[13, point],
     )
-    initial_backstrain_2 = VoigtVector(
+    backstrain_2_old = VoigtVector(
         previous_state[14, point],
         previous_state[15, point],
         previous_state[16, point],
@@ -590,15 +581,15 @@ def _epcha_batch_kernel(
         previous_state[18, point],
         previous_state[19, point],
     )
-    previous_equivalent_strain = previous_state[1, point]
+    eqp_old = previous_state[1, point]
     (
         success,
-        equivalent_strain,
+        eqp,
         plastic_strain,
         backstrain_1,
         backstrain_2,
         s_out,
-        plastic_increment,
+        delta_p,
         _den,
         _n,
     ) = _epcha_primal(
@@ -613,10 +604,10 @@ def _epcha_batch_kernel(
         props[9],
         initial_strain,
         increment,
-        previous_equivalent_strain,
-        initial_plastic_strain,
-        initial_backstrain_1,
-        initial_backstrain_2,
+        eqp_old,
+        plastic_old,
+        backstrain_1_old,
+        backstrain_2_old,
     )
     if success == 0:
         wp.atomic_max(failure_flag, 0, 1)  # ty: ignore[invalid-argument-type]
@@ -633,11 +624,11 @@ def _epcha_batch_kernel(
         props[9],
         initial_strain,
         increment,
-        previous_equivalent_strain,
-        initial_plastic_strain,
-        initial_backstrain_1,
-        initial_backstrain_2,
-        plastic_increment,
+        eqp_old,
+        plastic_old,
+        backstrain_1_old,
+        backstrain_2_old,
+        delta_p,
         symmetrize,
     )
     if tangent_ok == 0:
@@ -651,17 +642,17 @@ def _epcha_batch_kernel(
         increment,
         initial_stress,
         s_out,
-        previous_equivalent_strain,
-        equivalent_strain,
-        initial_plastic_strain,
+        eqp_old,
+        eqp,
+        plastic_old,
         plastic_strain,
-        initial_backstrain_1,
+        backstrain_1_old,
         backstrain_1,
-        initial_backstrain_2,
+        backstrain_2_old,
         backstrain_2,
     )
     state[0, point] = previous_state[0, point]
-    state[1, point] = equivalent_strain
+    state[1, point] = eqp
     for k in range(6):
         stress[k, point] = s_out[k]
         state[2 + k, point] = plastic_strain[k]
@@ -689,7 +680,14 @@ def epcha_trial(
     symmetrize: bool = False,
     device: str = "cuda:0",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Return trial stress, state, work and tangent for a batch of EPCHA points."""
+    r"""Return trial stress, state, work and tangent for a batch of EPCHA points.
+
+    Each column is one point in Voigt order :math:`xx,yy,zz,xy,xz,yz`.
+    Shear strains use :math:`\gamma_{ij}=2\varepsilon_{ij}`. Shear stresses
+    have no factor of two. The trial uses the supplied strain increment and
+    leaves the input history unchanged. Set ``symmetrize`` only for solvers
+    that need a symmetric approximation to the consistent tangent.
+    """
     parameters = checked_field("props", props, (10,))
     if not np.isfinite(parameters).all() or parameters[2] != 0.0:
         msg = "EPCHA requires 10 isothermal properties with alpha == 0"
@@ -702,30 +700,30 @@ def epcha_trial(
     state_old = checked_field("state_old", state_old, (33, point_count))
     work_old = checked_field("work_old", work_old, (4, point_count))
     d_props = wp.array(parameters, dtype=Float64, device=device)
-    previous_strain_device = wp.array(strain_old, dtype=Float64, device=device)
-    increment_device = wp.array(dstrain, dtype=Float64, device=device)
-    previous_stress_device = wp.array(stress_old, dtype=Float64, device=device)
-    previous_state_device = wp.array(state_old, dtype=Float64, device=device)
-    previous_work_device = wp.array(work_old, dtype=Float64, device=device)
-    stress_device = wp.empty((6, point_count), dtype=Float64, device=device)
-    state_device = wp.empty((33, point_count), dtype=Float64, device=device)
-    work_device = wp.empty((4, point_count), dtype=Float64, device=device)
-    tangent_device = wp.empty((6, 6, point_count), dtype=Float64, device=device)
+    strain_old_dev = wp.array(strain_old, dtype=Float64, device=device)
+    delta_strain_dev = wp.array(dstrain, dtype=Float64, device=device)
+    stress_old_dev = wp.array(stress_old, dtype=Float64, device=device)
+    state_old_dev = wp.array(state_old, dtype=Float64, device=device)
+    work_old_dev = wp.array(work_old, dtype=Float64, device=device)
+    stress_dev = wp.empty((6, point_count), dtype=Float64, device=device)
+    state_dev = wp.empty((33, point_count), dtype=Float64, device=device)
+    work_dev = wp.empty((4, point_count), dtype=Float64, device=device)
+    tangent_dev = wp.empty((6, 6, point_count), dtype=Float64, device=device)
     failure_flag = wp.zeros(1, dtype=wp.int32, device=device)
     wp.launch(
         _epcha_batch_kernel,
         point_count,
         inputs=[
             d_props,
-            previous_strain_device,
-            increment_device,
-            previous_stress_device,
-            previous_state_device,
-            previous_work_device,
-            stress_device,
-            state_device,
-            work_device,
-            tangent_device,
+            strain_old_dev,
+            delta_strain_dev,
+            stress_old_dev,
+            state_old_dev,
+            work_old_dev,
+            stress_dev,
+            state_dev,
+            work_dev,
+            tangent_dev,
             int(symmetrize),
             failure_flag,
         ],
@@ -735,10 +733,10 @@ def epcha_trial(
         msg = "EPCHA return map failed to converge"
         raise RuntimeError(msg)
     return (
-        stress_device.numpy(),
-        state_device.numpy(),
-        work_device.numpy(),
-        tangent_device.numpy(),
+        stress_dev.numpy(),
+        state_dev.numpy(),
+        work_dev.numpy(),
+        tangent_dev.numpy(),
     )
 
 
