@@ -3,8 +3,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+import simcoon_warp as sw
 from benchmarks.cases import umat_case
-from simcoon_warp import eliso
 
 
 @pytest.mark.parametrize("nu", [-0.3, 0.0, 0.3, 0.499])
@@ -17,7 +17,7 @@ def test_umat(device: str, nu: float) -> None:
         ))
         * 1e-3
     )
-    actual = eliso(strain, 210000.0, nu, device=device)
+    actual = sw.eliso(strain, 210000.0, nu, device=device)
     assert actual.dtype == np.float64
     np.testing.assert_allclose(
         actual, umat_case(strain, 210000.0, nu)(), rtol=1e-12, atol=1e-10
@@ -30,4 +30,4 @@ def test_umat(device: str, nu: float) -> None:
 )
 def test_invalid(n: int, e: float, nu: float, reason: str, device: str) -> None:
     with pytest.raises(ValueError, match=reason):
-        eliso(np.ones((n, 3)), e, nu, device=device)
+        sw.eliso(np.ones((n, 3)), e, nu, device=device)

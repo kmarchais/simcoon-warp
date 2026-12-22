@@ -1,33 +1,73 @@
 # simcoon-warp
 
-Evaluate batches of material points with Warp on the CPU or NVIDIA GPUs. The tests compare the results with the Simcoon UMAT. This package runs independently of Fedoo and uses the released Simcoon Python library.
-
-From this checkout, install in a virtual environment and run the point tests.
+Use Warp for batches of material points in a Simcoon program. Choose the provider at the call site. Importing the plugin leaves `simcoon.umat` and the Python UMAT registry unchanged. You can install it without Fedoo.
 
 ```sh
 uv venv --python 3.12
-uv pip install . pytest
-uv run --no-sync python -m pytest -q
+uv pip install .
 ```
 
-For linear isotropic elasticity, pass a six-row strain array with engineering shear and one column per point.
+## Switch one batch to Warp
+
+This example runs a 3D EPICP plasticity increment with the original Simcoon UMAT and the Warp extension. Pass one column per integration point and use engineering shear. Both calls return stress, state, work and the algorithmic tangent.
 
 ```python
 import numpy as np
-from simcoon_warp import eliso
+import simcoon as sim
+import simcoon_warp as sw
 
-strain = np.zeros((6, 1000), dtype=np.float64)
-strain[0] = 0.001
-stress = eliso(strain, 210000.0, 0.3, device="cuda:0")
+n = 4096
+strain = np.zeros((6, n), order="F")
+increment = np.zeros_like(strain)
+increment[0] = 0.003
+stress = np.zeros_like(strain)
+state = np.zeros((8, n), order="F")
+work = np.zeros((4, n), order="F")
+rotation = np.broadcast_to(np.eye(3)[:, :, None], (3, 3, n))
+props = np.array([210000.0, 0.3, 0.0, 250.0, 1000.0, 1.0])[:, None]
+
+args = (
+    "EPICP",
+    strain,
+    increment,
+    np.empty(0),
+    np.empty(0),
+    stress,
+    rotation,
+    props,
+    state,
+    0.0,
+    1.0,
+    work,
+)
+reference = sim.umat(*args, start=True)
+trial = sw.umat(*args, start=True, device="cuda:0")
+
+for actual, expected in zip(trial, reference, strict=True):
+    np.testing.assert_allclose(actual, expected, rtol=1e-8, atol=1e-8)
 ```
 
-The plasticity, Chaboche, hyperelasticity and viscoelasticity modules implement selected material models. Warp functions are separate implementations of the constitutive updates. Arbitrary C++ UMATs still need a device implementation.
+Keep the old arrays until the step succeeds. On acceptance, advance the total strain, take the first three outputs as the next stress, state and work, and use `start=False` for subsequent increments. To retry, keep the old history and change the increment. Use `device="cpu"` to run the Warp kernel on the CPU.
 
-For small-strain EPICP, `solid_umat(strain, increment, stress, state, work, young, poisson, yield_stress, hardening, exponent, device="cuda:0")` returns trial stress, state, work and tangent in Simcoon order. Use one column per integration point and 6, 6, 6, 8 and 4 rows on input. Hardening exponents 1 and 0.5 are supported in fixed axes at constant temperature. Retain the old arrays until the increment succeeds.
+### Supported calls
+
+- `sw.umat` accepts Simcoon's arguments through `temp` in the same order. Pass later options by keyword. It currently accelerates homogeneous small-strain EPICP in 3D with fixed axes, zero temperature and thermal expansion, hardening exponent 1 or 0.5, and `tangent_mode=2`.
+- Pass empty deformation gradients and identity rotations. Broadcasting one identity as above saves memory and avoids scanning a separate matrix per point. A full rotation array is checked at every point.
+- Initialize with zero stress, state and work. With `start=None`, Simcoon 2.7 infers initialization at times up to 1e-9. Set `start=False` explicitly when continuing from a nonzero history at time zero.
+- Unsupported calls raise by default. With `fallback="simcoon"`, the plugin warns and forwards the call to Simcoon, including any in-place updates that Simcoon normally makes. Warp execution failures propagate.
+- The square-root hardening tangent can differ from Simcoon 2.7.1 near first yield. Warp evaluates the slope at the updated plastic strain.
+
+## Other entry points
+
+`sw.solid_umat` accepts the five EPICP field arrays and five scalar material parameters directly. For isotropic elasticity with zero initial stress, `sw.eliso(strain, young, poisson)` returns stress only. `sw.eliso_device` accepts and returns Warp arrays.
+
+The Chaboche, neo-Hookean and viscoelastic kernels remain available to device solvers. Existing named imports still work. These kernels have their own state and tangent conventions. The batch adapter does not dispatch arbitrary C++ UMATs.
+
+## Using Fedoo
+
+Define your material with Fedoo's usual `fd.constitutivelaw.Simcoon`. The [Fedoo Warp plugin](https://github.com/kmarchais/fedoo-warp) uses the material kernels directly during a supported resident solve. There is no need to call `sw.umat` inside the Newton loop or register a callback for every point.
 
 ## Local checks
-
-With the package and its test dependencies installed in the active environment, run these checks from the repository root.
 
 ```sh
 uv pip install --group dev

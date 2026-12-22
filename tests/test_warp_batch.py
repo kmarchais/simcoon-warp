@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from simcoon_warp import solid_umat
+import simcoon_warp as sw
 
 
 @pytest.mark.parametrize("exponent", [0.5, 1.0])
@@ -36,7 +36,7 @@ def test_cyclic_trial(exponent: float) -> None:
         def trial(
             args: tuple[np.ndarray, ...] = args,
         ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-            return solid_umat(
+            return sw.solid_umat(
                 *args, *params, device=os.environ.get("UMAT_DEVICE", "cpu")
             )
 
@@ -77,16 +77,16 @@ def test_reject_invalid_trials() -> None:
     work = np.zeros((4, 3))
     args = (strain, strain, strain, state, work, 210000.0, 0.3, 250.0, 1000.0, 1.0)
     with pytest.raises(ValueError, match="invalid solid arrays"):
-        solid_umat(strain.T, *args[1:])
+        sw.solid_umat(strain.T, *args[1:])
     with pytest.raises(ValueError, match="invalid solid arrays"):
-        solid_umat(strain, strain[:, :1], *args[2:])
+        sw.solid_umat(strain, strain[:, :1], *args[2:])
     with pytest.raises(ValueError, match="invalid solid parameters"):
-        solid_umat(*args[:5], np.inf, *args[6:])
+        sw.solid_umat(*args[:5], np.inf, *args[6:])
     with pytest.raises(ValueError, match="invalid solid parameters"):
-        solid_umat(*args[:9], 0.75)
+        sw.solid_umat(*args[:9], 0.75)
     state[1, 0] = -1.0
     with pytest.raises(ValueError, match="negative"):
-        solid_umat(*args)
+        sw.solid_umat(*args)
 
 
 def test_shear_tangent_at_smooth_yield_onset() -> None:
@@ -101,7 +101,7 @@ def test_shear_tangent_at_smooth_yield_onset() -> None:
     increment[5] = (yield_stress + strength + 3 * shear_modulus * plastic_strain) / (
         np.sqrt(3) * shear_modulus
     )
-    stress, state, work, tangent = solid_umat(
+    stress, state, work, tangent = sw.solid_umat(
         np.zeros_like(increment),
         increment,
         np.zeros_like(increment),
