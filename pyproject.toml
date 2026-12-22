@@ -4,6 +4,9 @@ version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = ["numpy>=2", "warp-lang>=1.20.1", "simcoon>=2.7"]
 
+[project.entry-points."simcoon.umat_backends"]
+wp_umat = "simcoon_warp:umat"
+
 [build-system]
 requires = ["uv_build>=0.9,<0.14"]
 build-backend = "uv_build"

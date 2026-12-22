@@ -45,9 +45,20 @@ def test_plugin_import_and_compatibility() -> None:
             "-c",
             """
 import sys
+from importlib.metadata import entry_points
 import simcoon as sim
 original = sim.umat
+assert "simcoon_warp" not in sys.modules
+if hasattr(sim, "get_umat"):
+    assert sim.get_umat() is original
+    assert "simcoon_warp" not in sys.modules
+    provider = sim.get_umat("wp_umat")
+    assert "warp" not in sys.modules
+else:
+    entry, = entry_points(group="simcoon.umat_backends", name="wp_umat")
+    provider = entry.load()
 import simcoon_warp as sw
+assert provider is sw.umat
 assert callable(sw.umat)
 assert sim.umat is original
 laws = ("batch", "elastic", "chaboche", "hyperelastic", "plasticity", "viscoelastic")
@@ -67,6 +78,7 @@ assert all(callable(fn) for fn in legacy)
 
 @pytest.mark.parametrize("exponent", [0.5, 1.0])
 def test_simcoon_increment_and_retry(device: str, exponent: float) -> None:
+    umat = sim.get_umat("wp_umat") if hasattr(sim, "get_umat") else sw.umat
     batch = _batch()
     batch["props"][-1] = exponent
     for step, factor in enumerate((1.0, -0.75, 1.25)):
@@ -75,7 +87,7 @@ def test_simcoon_increment_and_retry(device: str, exponent: float) -> None:
         expected = sim.umat(**batch, tangent_mode=2)
         original = {k: v.copy() for k, v in batch.items() if isinstance(v, np.ndarray)}
         trial = sw.umat(**batch, device=device, tangent_mode=2)
-        second = sw.umat(*batch.values(), device=device, start=step == 0)
+        second = umat(*batch.values(), device=device, start=step == 0)
         for actual, ref, retry in zip(trial, expected, second, strict=True):
             np.testing.assert_array_equal(actual, retry)
             np.testing.assert_allclose(actual, ref, atol=1e-8, rtol=1e-8)

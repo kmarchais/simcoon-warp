@@ -57,6 +57,26 @@ Keep the old arrays until the step succeeds. On acceptance, advance the total st
 - Unsupported calls raise by default. With `fallback="simcoon"`, the plugin warns and forwards the call to Simcoon, including any in-place updates that Simcoon normally makes. Warp execution failures propagate.
 - The square-root hardening tangent can differ from Simcoon 2.7.1 near first yield. Warp evaluates the slope at the updated plastic strain.
 
+## Select an installed batch provider
+
+With experimental batch discovery in Simcoon, install this package and
+resolve the evaluator once before the load loop.
+
+```python
+import simcoon as sim
+
+umat = sim.get_umat("wp_umat")
+```
+
+In the example above, omit `import simcoon_warp as sw` and use
+`trial = umat(*args, start=True, device="cuda:0")`. The first argument
+still names the material, here `"EPICP"`. Selecting the provider leaves
+`sim.umat` and the registered `PYEXT` law unchanged.
+
+Simcoon looks up `wp_umat` in the `simcoon.umat_backends` entry point group.
+The lookup loads the adapter. Warp loads on the first supported batch.
+Stock Simcoon 2.7.1 still uses the explicit `sw.umat` call above.
+
 ## Other entry points
 
 `sw.solid_umat` accepts the five EPICP field arrays and five scalar material parameters directly. For isotropic elasticity with zero initial stress, `sw.eliso(strain, young, poisson)` returns stress only. `sw.eliso_device` accepts and returns Warp arrays.
