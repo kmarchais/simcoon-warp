@@ -14,16 +14,16 @@ else:
 
 @wp.kernel
 def _elastic(
-    e: StrainArray,
-    lam: wp.float64,
-    mu: wp.float64,
-    s: StrainArray,
+    strain: StrainArray,
+    lame_lambda: wp.float64,
+    shear_modulus: wp.float64,
+    stress: StrainArray,
 ):
-    i = wp.tid()
-    pressure = lam * (e[0, i] + e[1, i] + e[2, i])
+    point = wp.tid()
+    pressure = lame_lambda * (strain[0, point] + strain[1, point] + strain[2, point])
     for j in range(3):
-        s[j, i] = pressure + (mu + mu) * e[j, i]
-        s[j + 3, i] = mu * e[j + 3, i]
+        stress[j, point] = pressure + (shear_modulus + shear_modulus) * strain[j, point]
+        stress[j + 3, point] = shear_modulus * strain[j + 3, point]
 
 
 def eliso_device(strain: wp.array, young: float, poisson: float) -> wp.array:
@@ -32,14 +32,14 @@ def eliso_device(strain: wp.array, young: float, poisson: float) -> wp.array:
         raise ValueError("expected float64 strain of shape (6, N)")
     if not np.isfinite(young) or young <= 0 or not -1 < poisson < 0.5:
         raise ValueError("require finite E > 0 and -1 < nu < 0.5")
-    mu = young / (2 * (1 + poisson))
-    lam = 2 * mu * poisson / (1 - 2 * poisson)
+    shear_modulus = young / (2 * (1 + poisson))
+    lame_lambda = 2 * shear_modulus * poisson / (1 - 2 * poisson)
     stress = wp.empty_like(strain)
     if strain.shape[1]:
         wp.launch(
             _elastic,
             dim=strain.shape[1],
-            inputs=[strain, wp.float64(lam), wp.float64(mu)],
+            inputs=[strain, wp.float64(lame_lambda), wp.float64(shear_modulus)],
             outputs=[stress],
             device=strain.device,
         )

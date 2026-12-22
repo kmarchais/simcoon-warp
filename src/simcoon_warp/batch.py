@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import warp as wp
 
-from .plasticity import epicp_3d_point, vec6d
+from .plasticity import VoigtVector, epicp_3d_point
 
 if TYPE_CHECKING:
     from typing import Any, Protocol
@@ -19,45 +19,65 @@ else:
 
 @wp.kernel
 def _trial(
-    e: Field,
-    de: Field,
-    s0: Field,
-    v: Field,
-    w: Field,
-    bulk: wp.float64,
-    g: wp.float64,
-    sy: wp.float64,
-    h: wp.float64,
-    root: bool,
-    s: Field,
-    u: Field,
-    work: Field,
-    c: Field,
+    strain: Field,
+    strain_increment: Field,
+    previous_stress: Field,
+    previous_state: Field,
+    previous_work: Field,
+    bulk_modulus: wp.float64,
+    shear_modulus: wp.float64,
+    yield_stress: wp.float64,
+    hardening_modulus: wp.float64,
+    sqrt_hardening: bool,
+    next_stress: Field,
+    next_state: Field,
+    next_work: Field,
+    next_tangent: Field,
 ):
-    i = wp.tid()
-    total = vec6d()
-    old = vec6d()
-    stress = vec6d()
-    ep = vec6d()
-    for j in range(6):
-        old[j] = e[i, j]
-        total[j] = old[j] + de[i, j]
-        stress[j] = s0[i, j]
-        ep[j] = v[i, j + 2]
-    sig, p, plastic, tangent, d0, d1, d2, d3 = epicp_3d_point(
-        total, old, stress, v[i, 1], ep, bulk, g, sy, h, root
+    point = wp.tid()
+    total_strain = VoigtVector()
+    previous_strain = VoigtVector()
+    initial_stress = VoigtVector()
+    previous_plastic_strain = VoigtVector()
+    for component in range(6):
+        previous_strain[component] = strain[point, component]
+        total_strain[component] = (
+            previous_strain[component] + strain_increment[point, component]
+        )
+        initial_stress[component] = previous_stress[point, component]
+        previous_plastic_strain[component] = previous_state[point, component + 2]
+    (
+        stress,
+        equivalent_plastic_strain,
+        plastic_strain,
+        tangent,
+        total_work,
+        elastic_work,
+        stored_work,
+        dissipation,
+    ) = epicp_3d_point(
+        total_strain,
+        previous_strain,
+        initial_stress,
+        previous_state[point, 1],
+        previous_plastic_strain,
+        bulk_modulus,
+        shear_modulus,
+        yield_stress,
+        hardening_modulus,
+        sqrt_hardening,
     )
-    u[i, 0] = v[i, 0]
-    u[i, 1] = p
-    for j in range(6):
-        s[i, j] = sig[j]
-        u[i, j + 2] = plastic[j]
-        for k in range(6):
-            c[i, 6 * j + k] = tangent[j, k]
-    work[i, 0] = w[i, 0] + d0
-    work[i, 1] = w[i, 1] + d1
-    work[i, 2] = w[i, 2] + d2
-    work[i, 3] = w[i, 3] + d3
+    next_state[point, 0] = previous_state[point, 0]
+    next_state[point, 1] = equivalent_plastic_strain
+    for component in range(6):
+        next_stress[point, component] = stress[component]
+        next_state[point, component + 2] = plastic_strain[component]
+        for column in range(6):
+            next_tangent[point, 6 * component + column] = tangent[component, column]
+    next_work[point, 0] = previous_work[point, 0] + total_work
+    next_work[point, 1] = previous_work[point, 1] + elastic_work
+    next_work[point, 2] = previous_work[point, 2] + stored_work
+    next_work[point, 3] = previous_work[point, 3] + dissipation
 
 
 def solid_umat(
@@ -85,25 +105,25 @@ def solid_umat(
     ):
         raise ValueError("invalid solid parameters")
     arrays = []
-    for a, rows in zip(
+    for field, rows in zip(
         (strain, increment, stress, state, work), (6, 6, 6, 8, 4), strict=True
     ):
-        if np.iscomplexobj(a):
+        if np.iscomplexobj(field):
             raise ValueError("real fields required")
-        x = np.ascontiguousarray(np.asarray(a).T, dtype=np.float64)
+        point_values = np.ascontiguousarray(np.asarray(field).T, dtype=np.float64)
         if (
-            x.ndim != 2
-            or not len(x)
-            or x.shape[1] != rows
-            or (arrays and len(x) != len(arrays[0]))
-            or not np.isfinite(x).all()
+            point_values.ndim != 2
+            or not len(point_values)
+            or point_values.shape[1] != rows
+            or (arrays and len(point_values) != len(arrays[0]))
+            or not np.isfinite(point_values).all()
         ):
             raise ValueError("invalid solid arrays")
-        arrays.append(x)
+        arrays.append(point_values)
     if np.any(arrays[3][:, 1] < 0):
         raise ValueError("negative accumulated plastic strain")
-    n = len(arrays[0])
-    props = (
+    point_count = len(arrays[0])
+    parameters = (
         young / (3 * (1 - 2 * poisson)),
         young / (2 * (1 + poisson)),
         yield_stress,
@@ -111,8 +131,24 @@ def solid_umat(
         exponent == 0.5,
     )
 
-    fields = [wp.array(a, dtype=wp.float64, device=device) for a in arrays]
-    outputs = [wp.empty((n, k), dtype=wp.float64, device=device) for k in (6, 8, 4, 36)]
-    wp.launch(_trial, dim=n, inputs=[*fields, *props], outputs=outputs, device=device)
-    s, v, w, c = (a.numpy() for a in outputs)
-    return s.T, v.T, w.T, c.reshape(n, 6, 6).T
+    fields = [wp.array(field, dtype=wp.float64, device=device) for field in arrays]
+    outputs = [
+        wp.empty((point_count, width), dtype=wp.float64, device=device)
+        for width in (6, 8, 4, 36)
+    ]
+    wp.launch(
+        _trial,
+        dim=point_count,
+        inputs=[*fields, *parameters],
+        outputs=outputs,
+        device=device,
+    )
+    updated_stress, updated_state, updated_work, tangent = (
+        field.numpy() for field in outputs
+    )
+    return (
+        updated_stress.T,
+        updated_state.T,
+        updated_work.T,
+        tangent.reshape(point_count, 6, 6).T,
+    )
