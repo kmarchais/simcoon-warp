@@ -75,8 +75,9 @@ runtime-evaluated-decorators = ["warp.kernel", "warp.func", "simcoon_warp._typin
     "non-augmented-assignment",
     "boolean-annotated-positional-parameter",
 ]
-# Warp specializes the generic material kernels for FP32 and FP64 on launch.
-"src/simcoon_warp/{plasticity,batch}.py" = ["any-type"]
+# Warp specializes generic fields on launch. Chaboche also accepts Numba arrays
+# and a local Warp matrix for the standalone tangent.
+"src/simcoon_warp/{plasticity,batch,chaboche}.py" = ["any-type"]
 # Simcoon fixes the Voigt and state dimensions. Exact zeros and hardening
 # exponents select distinct constitutive laws, even for near-zero values.
 "src/simcoon_warp/{batch,chaboche,plasticity,viscoelastic,elastic}.py" = ["magic-value-comparison"]

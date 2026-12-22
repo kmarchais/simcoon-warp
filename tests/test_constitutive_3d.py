@@ -10,7 +10,7 @@ import simcoon as sim
 import warp as wp
 
 from simcoon_warp._typing import kernel
-from simcoon_warp.chaboche import epcha_trial
+from simcoon_warp.chaboche import epcha_consistent_tangent, epcha_trial, load_voigt
 from simcoon_warp.hyperelastic import neohc_trial
 from simcoon_warp.plasticity import epicp_3d_point, vec6d
 from simcoon_warp.viscoelastic import (
@@ -82,6 +82,65 @@ def _simcoon_step(
         **kwargs,
     )
     return res[0], res[1], res[2], res[3]
+
+
+@kernel
+def _standalone_tangent(delta: Arr2D, state: Arr2D, result: Arr3D) -> None:
+    point = int(wp.tid())  # ty: ignore[invalid-argument-type]  # 1D launch.
+    ok, tangent = epcha_consistent_tangent(
+        wp.float64(70000.0),
+        wp.float64(0.3),
+        wp.float64(200.0),
+        wp.float64(100.0),
+        wp.float64(10.0),
+        wp.float64(5000.0),
+        wp.float64(50.0),
+        wp.float64(2000.0),
+        wp.float64(20.0),
+        vec6d(),
+        load_voigt(delta, 0, point),
+        wp.float64(0.0),
+        vec6d(),
+        vec6d(),
+        vec6d(),
+        state[1, point],
+        point,
+    )
+    if ok != 0:
+        for i in range(6):
+            for j in range(6):
+                result[i, j, point] = tangent[i, j]
+
+
+def test_standalone_epcha_tangent_matches_elastic_and_plastic_batches() -> None:
+    props = np.array([
+        70000.0,
+        0.3,
+        0.0,
+        200.0,
+        100.0,
+        10.0,
+        5000.0,
+        50.0,
+        2000.0,
+        20.0,
+    ])
+    zero = np.zeros((6, 3))
+    delta = zero.copy()
+    delta[3] = [0.01, 1.0e-6, -0.01]
+    _, state, _, expected = epcha_trial(
+        props, zero, delta, zero, np.zeros((33, 3)), np.zeros((4, 3))
+    )
+    assert state[1, 0] > 0
+    assert state[1, 1] == 0
+    assert state[1, 2] > 0
+    expected[:, :, 1:] = 0.5 * (expected[:, :, 1:] + expected.swapaxes(0, 1)[:, :, 1:])
+    with wp.ScopedDevice("cuda:0"):
+        out = wp.zeros((6, 6, 3), dtype=wp.float64)
+        wp.launch(
+            _standalone_tangent, 3, inputs=[wp.array(delta), wp.array(state), out]
+        )
+        np.testing.assert_allclose(out.numpy(), expected, rtol=1e-12, atol=1e-10)
 
 
 def test_epcha_matches_simcoon_multiaxial_cyclic() -> None:
