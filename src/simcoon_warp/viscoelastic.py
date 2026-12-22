@@ -55,12 +55,10 @@ def visco_coefficients(
         )
     ):
         raise ValueError("invalid viscoelastic branch count")
-    coefficients = np.vstack(
-        (
-            [parameters[0], parameters[1], 0.0, 0.0],
-            parameters[3 if is_zener else 4 :].reshape(-1, 4),
-        )
-    )
+    coefficients = np.vstack((
+        [parameters[0], parameters[1], 0.0, 0.0],
+        parameters[3 if is_zener else 4 :].reshape(-1, 4),
+    ))
     young, poisson = coefficients[:, :2].T.copy()
     if (
         np.any(young <= 0)

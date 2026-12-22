@@ -8,9 +8,11 @@ from simcoon_warp import eliso
 @pytest.mark.parametrize("nu", [-0.3, 0.0, 0.3, 0.499])
 def test_umat(device, nu):
     strain = np.asfortranarray(
-        np.column_stack(
-            (np.eye(6), np.zeros(6), np.random.default_rng(42).normal(size=(6, 257)))
-        )
+        np.column_stack((
+            np.eye(6),
+            np.zeros(6),
+            np.random.default_rng(42).normal(size=(6, 257)),
+        ))
         * 1e-3
     )
     actual = eliso(strain, 210000.0, nu, device=device)

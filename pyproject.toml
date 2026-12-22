@@ -11,5 +11,11 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = ["pytest>=8", "ruff", "ty"]
 
+[tool.ruff]
+preview = true
+
 [tool.ruff.lint]
-extend-select = ["I"]
+select = ["ALL"]
+
+[tool.ty.rules]
+all = "error"

@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     class Field(Protocol):
         def __getitem__(self, key) -> Any: ...
         def __setitem__(self, key, value) -> None: ...
+
 else:
     Field = wp.array2d[wp.float64]
 
