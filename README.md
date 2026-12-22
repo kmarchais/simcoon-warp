@@ -77,6 +77,32 @@ Simcoon looks up `wp_umat` in the `simcoon.umat_backends` entry point group.
 The lookup loads the adapter. Warp loads on the first supported batch.
 Stock Simcoon 2.7.1 still uses the explicit `sw.umat` call above.
 
+## Solve a prescribed elastic path
+
+With the experimental Simcoon solver hook, `wp_eliso` evaluates all prescribed
+strains in a single Warp launch. It supports linear loading steps, unloading
+and repeated cycles at constant temperature with the default solver controls.
+Every strain component must be prescribed. Stress control and material models
+with history need a different solver.
+
+Check the signature first. **Simcoon 2.7.1 silently ignores the backend
+keyword and runs the native solver.**
+
+```python
+from inspect import signature
+from simcoon import solver
+
+if "backend" not in signature(solver.solve).parameters:
+    raise RuntimeError("Simcoon requires the solver backend hook")
+
+step = solver.StepMeca("strain", value=[0.002, 0, 0, 0, 0, 0.001], ninc=1024)
+result = solver.solve(step, "ELISO", [210000.0, 0.3, 0.0], 1, backend="wp_eliso")
+```
+
+`wp_eliso` uses the independent `simcoon.solver_backends` entry point group.
+The existing batch provider `wp_umat` still takes one increment across many
+material points.
+
 ## Other entry points
 
 `sw.solid_umat` accepts the five EPICP field arrays and five scalar material parameters directly. For isotropic elasticity with zero initial stress, `sw.eliso(strain, young, poisson)` returns stress only. `sw.eliso_device` accepts and returns Warp arrays.
