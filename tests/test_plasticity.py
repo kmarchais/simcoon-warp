@@ -2,9 +2,9 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import warp as wp
-from simcoon_warp.plasticity import EPICP, epicp_plane_point, plane_tangent
 
 from benchmarks.reference import Reference
+from simcoon_warp.plasticity import EPICP, epicp_plane_point, plane_tangent
 
 if TYPE_CHECKING:
     from simcoon_warp.plasticity import Field

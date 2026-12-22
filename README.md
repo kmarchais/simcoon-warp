@@ -24,3 +24,15 @@ stress = eliso(strain, 210000.0, 0.3, device="cuda:0")
 The plasticity, Chaboche, hyperelasticity and viscoelasticity modules implement selected material models. Warp functions are separate implementations of the constitutive updates. Arbitrary C++ UMATs still need a device implementation.
 
 For small-strain EPICP, `solid_umat(strain, increment, stress, state, work, young, poisson, yield_stress, hardening, exponent, device="cuda:0")` returns trial stress, state, work and tangent in Simcoon order. Use one column per integration point and 6, 6, 6, 8 and 4 rows on input. Hardening exponents 1 and 0.5 are supported in fixed axes at constant temperature. Retain the old arrays until the increment succeeds.
+
+## Local checks
+
+With the package and its test dependencies installed in the active environment, run these checks from the repository root.
+
+```sh
+uv pip install --group dev
+uv run --no-sync ruff check .
+uv run --no-sync ruff format --check .
+uv run --no-sync ty check .
+uv run --no-sync python -m pytest -q
+```

@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
-from simcoon_warp import eliso
 
 from benchmarks.cases import umat_case
+from simcoon_warp import eliso
 
 
 @pytest.mark.parametrize("nu", [-0.3, 0.0, 0.3, 0.499])
