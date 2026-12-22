@@ -48,6 +48,7 @@ def directional(
         one = scalar(1.0)
         two = scalar(2.0)
         three = scalar(3.0)
+        third = one / three
         shear = props[0] / (two * (one + props[1]))
         lame = two * shear * props[1] / (one - two * props[1])
         eqp = old_state[1, point]
@@ -81,7 +82,7 @@ def directional(
                     * weight
                     * (
                         shear * (strain[i] - plastic[i])
-                        - (props[6] * first[i] + props[8] * second[i]) / three
+                        - (props[6] * first[i] + props[8] * second[i]) * third
                     )
                 )
                 d_flow[i] = (
@@ -89,12 +90,12 @@ def directional(
                     * weight
                     * (
                         shear * (seed[i] - d_plastic[i])
-                        - (props[6] * d_first[i] + props[8] * d_second[i]) / three
+                        - (props[6] * d_first[i] + props[8] * d_second[i]) * third
                     )
                 )
                 if i < 3:
-                    mean += flow[i] / three
-                    d_mean += d_flow[i] / three
+                    mean += flow[i] * third
+                    d_mean += d_flow[i] * third
             norm_sq = scalar(0.0)
             projection = scalar(0.0)
             for i in range(6):
@@ -112,7 +113,8 @@ def directional(
                 break
             if not (mises > zero):
                 break
-            d_mises = scalar(1.5) * projection / mises
+            inv_mises = one / mises
+            d_mises = scalar(1.5) * projection * inv_mises
             hardening = props[4] * props[5] * decay
             d_excess = d_mises - hardening * d_increment
             modulus = three * shear + hardening
@@ -120,8 +122,8 @@ def directional(
             for i in range(6):
                 weight = one if i < 3 else scalar(0.5)
                 scale = scalar(1.5) / weight
-                normal = flow[i] * scale / mises
-                d_normal = (d_flow[i] * scale - normal * d_mises) / mises
+                normal = flow[i] * scale * inv_mises
+                d_normal = (d_flow[i] * scale - normal * d_mises) * inv_mises
                 flow[i] = normal
                 d_flow[i] = d_normal
                 kin = props[6] * (normal - props[7] * first[i]) + props[8] * (
@@ -130,8 +132,8 @@ def directional(
                 d_kin = props[6] * (d_normal - props[7] * d_first[i]) + props[8] * (
                     d_normal - props[9] * d_second[i]
                 )
-                modulus += two * weight * normal * kin / three
-                d_modulus += two * weight * (d_normal * kin + normal * d_kin) / three
+                modulus += two * weight * normal * kin * third
+                d_modulus += two * weight * (d_normal * kin + normal * d_kin) * third
             scaled = increment * modulus
             d_scaled = d_increment * modulus + increment * d_modulus
             norm = sqrt(excess * excess + scaled * scaled)
