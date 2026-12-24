@@ -4,7 +4,7 @@ Use Warp for batches of material points in a Simcoon program. Choose the provide
 
 ```sh
 uv venv --python 3.12
-uv pip install .
+uv pip install "simcoon==2.7.1" "simcoon-warp @ git+https://github.com/kmarchais/simcoon-warp.git@main"
 ```
 
 ## Switch one batch to Warp
@@ -59,8 +59,7 @@ Keep the old arrays until the step succeeds. On acceptance, advance the total st
 
 ## Select an installed batch provider
 
-With experimental batch discovery in Simcoon, install this package and
-resolve the evaluator once before the load loop.
+The [Simcoon integration branch](https://github.com/kmarchais/simcoon/tree/feat/warp-tryout) combines [batch discovery](https://github.com/3MAH/simcoon/pull/186) and [loading path backends](https://github.com/3MAH/simcoon/pull/187). For a source build, follow the [build instructions](https://github.com/kmarchais/simcoon/blob/feat/warp-tryout/docs/installation.rst#building-from-source) using `git clone --branch feat/warp-tryout https://github.com/kmarchais/simcoon.git` in place of the upstream clone. Install this plugin in the same environment. Resolve the evaluator once before the load loop.
 
 ```python
 import simcoon as sim
@@ -111,7 +110,7 @@ The Chaboche, neo-Hookean and viscoelastic kernels remain available to device so
 
 ## Using Fedoo
 
-Define your material with Fedoo's usual `fd.constitutivelaw.Simcoon`. The [Fedoo Warp plugin](https://github.com/kmarchais/fedoo-warp) uses the material kernels directly during a supported resident solve. There is no need to call `sw.umat` inside the Newton loop or register a callback for every point.
+Define your material with Fedoo's usual `fd.constitutivelaw.Simcoon`. Passing `umat=sw.umat` offloads each supported batch and transfers its results back to Fedoo. These transfers can outweigh the arithmetic saved. For a complete analysis, [select the Warp increment solver](https://github.com/kmarchais/fedoo-warp#nonlinear-static-problems) to keep the material history, assembly and linear solve on the device.
 
 ## Local checks
 
