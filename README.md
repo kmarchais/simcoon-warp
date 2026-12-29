@@ -121,3 +121,24 @@ uv run --no-sync ruff format --check .
 uv run --no-sync ty check .
 uv run --no-sync python -m pytest -q
 ```
+
+## Differentiable material calibration
+
+Run from the checkout with Python 3.12 and a CUDA device.
+
+```sh
+uv venv --python 3.12
+uv pip install . scipy
+uv run --no-project python -m examples.calibration
+```
+
+[Calibration](examples/calibration.py) fits one yield stress from seven strain
+states with load reversals. The 3D EPICP and EPCHA kernels supply synthetic
+stress differences and independent centered finite differences. Warp records
+a reduced return map on the path ε = diag(e, −e/2, −e/2), keeping a separate
+state for each step. The example checks the loss gradient at 160 MPa and
+recovers 200 MPa for both laws.
+
+The reduced equations assume a fixed deviatoric axis. Changing the path or
+properties requires checking the return iterations again. At a yield switch
+the derivative can be discontinuous.
