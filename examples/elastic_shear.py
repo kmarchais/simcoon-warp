@@ -1,5 +1,6 @@
 """Check the engineering shear convention against Hooke's law (MPa)."""
 
+import argparse
 import logging
 
 import numpy as np
@@ -23,4 +24,9 @@ def shear_stress(device: str = "cuda:0") -> np.ndarray:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    logging.getLogger(__name__).info("Peak shear stress %.3f MPa", shear_stress().max())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--device", default="cuda:0", help="Warp device, e.g. cpu or cuda:0"
+    )
+    stress = shear_stress(parser.parse_args().device)
+    logging.getLogger(__name__).info("Peak shear stress %.3f MPa", stress.max())

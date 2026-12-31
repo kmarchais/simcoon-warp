@@ -1,0 +1,50 @@
+name: Host compatibility
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [release, integration]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - run: uv venv --python 3.12
+      - run: uv pip install . pytest "simcoon==2.7.1"
+      - uses: actions/checkout@v4
+        if: matrix.host == 'integration'
+        with:
+          repository: kmarchais/simcoon
+          ref: feat/warp-tryout
+          path: host
+          sparse-checkout: python-setup/simcoon
+          persist-credentials: false
+      - name: Exercise Python discovery hooks with the released C++ extension
+        if: matrix.host == 'integration'
+        run: |
+          package=$(uv run --no-sync python -c "import simcoon, pathlib; print(pathlib.Path(simcoon.__file__).parent)")
+          for module in __init__.py pyumat.py solver/core.py; do
+            cp "host/python-setup/simcoon/$module" "$package/$module"
+          done
+          uv run --no-sync python - <<'PY'
+          from inspect import signature
+          import simcoon as sim
+          import simcoon_warp as sw
+
+          assert sim.get_umat("wp_umat") is sw.umat
+          assert "backend" in signature(sim.solver.solve).parameters
+          PY
+      - run: uv run --no-sync python -m examples.elastic_shear --device cpu
+      - run: uv run --no-sync python -m pytest -q tests

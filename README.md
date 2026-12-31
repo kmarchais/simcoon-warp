@@ -9,15 +9,29 @@ uv pip install "simcoon==2.7.1" "simcoon-warp @ git+https://github.com/kmarchais
 
 ## Material examples
 
-Run from the simcoon-warp checkout after installation. Both examples use CUDA and double precision.
-
-- [Elastic shear](examples/elastic_shear.py) checks shear stress against Hooke's law at 4,097 points.
-- [Cyclic J2 plasticity](examples/cyclic_j2.py) compares stress, state, work and tangent with CPU Simcoon at each of four steps, including load reversal.
+Run these FP64 examples from the simcoon-warp checkout. The first runs on a CPU. Omit `--device cpu` for CUDA.
 
 ```sh
-uv run --no-project python -m examples.elastic_shear
-uv run --no-project python -m examples.cyclic_j2
+uv run --no-project python -m examples.elastic_shear --device cpu
 ```
+
+| Example | What to check |
+| --- | --- |
+| [Elastic shear](examples/elastic_shear.py) | Hooke’s law at 4,097 points. Peak shear stress is 161.538 MPa. |
+| [Cyclic J2](examples/cyclic_j2.py) | Compare stress, state, work and tangent with Simcoon at each of four steps. |
+| [Chaboche tangent](examples/chaboche_tangent.py) | Compare six tangent columns against finite differences as the loading direction changes. |
+| [Calibration](examples/calibration.py) | Recover a synthetic yield stress of 200 MPa for J2 and Chaboche. |
+
+For the other three examples, use CUDA. Only calibration needs SciPy.
+
+```sh
+uv run --no-project python -m examples.cyclic_j2
+uv run --no-project python -m examples.chaboche_tangent
+uv pip install scipy
+uv run --no-project python -m examples.calibration
+```
+
+For a complete finite element model, [run these materials in Fedoo](#using-fedoo).
 
 ## Switch one batch to Warp
 
