@@ -1,0 +1,38 @@
+[project]
+site_name = "simcoon-warp"
+site_description = "Verified material examples with Simcoon and Warp"
+repo_url = "https://github.com/kmarchais/simcoon-warp"
+use_directory_urls = false
+nav = [{ "Material examples" = "index.md" }]
+
+[project.theme]
+language = "en"
+features = ["content.code.copy", "navigation.footer", "navigation.top", "search.highlight"]
+font = false
+
+[[project.theme.palette]]
+scheme = "default"
+primary = "teal"
+accent = "teal"
+toggle.icon = "lucide/moon"
+toggle.name = "Dark mode"
+
+[[project.theme.palette]]
+scheme = "slate"
+primary = "teal"
+accent = "teal"
+toggle.icon = "lucide/sun"
+toggle.name = "Light mode"
+
+[project.markdown_extensions.pymdownx.snippets]
+base_path = ["."]
+check_paths = true
+
+[project.markdown_extensions.pymdownx.details]
+[project.markdown_extensions.pymdownx.superfences]
+[project.markdown_extensions.pymdownx.highlight]
+anchor_linenums = true
+line_spans = "__span"
+pygments_lang_class = true
+[project.markdown_extensions.toc]
+permalink = true

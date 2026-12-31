@@ -48,3 +48,6 @@ jobs:
           PY
       - run: uv run --no-sync python -m examples.elastic_shear --device cpu
       - run: uv run --no-sync python -m pytest -q tests
+      - name: Check documentation and embedded sources
+        if: matrix.host == 'release'
+        run: uvx zensical@0.1.8 build --strict

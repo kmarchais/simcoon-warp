@@ -9,6 +9,10 @@ uv pip install "simcoon==2.7.1" "simcoon-warp @ git+https://github.com/kmarchais
 
 ## Material examples
 
+[Example videos and source](docs/index.md) · [Export the measured curves](examples/measurements.py)
+
+Build the illustrated guide with `uvx zensical@0.1.8 build --strict`. Open `site/index.html` to play the videos beside the code.
+
 Run these FP64 examples from the simcoon-warp checkout. The first runs on a CPU. Omit `--device cpu` for CUDA.
 
 ```sh
