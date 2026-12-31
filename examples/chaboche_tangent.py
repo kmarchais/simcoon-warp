@@ -28,11 +28,10 @@ def compare(device: str = "cuda:0") -> None:
 
     for index, increment in enumerate(path):
         # The 13 columns share one committed history. Only the increment varies.
-        batch = np.asfortranarray(increment[:, None] + offsets)
-        native = sim.umat(  # ty: ignore[missing-attribute]  # Native extension export.
+        args = (
             "EPCHA",
             strain,
-            batch,
+            np.asfortranarray(increment[:, None] + offsets),
             np.empty(0),
             np.empty(0),
             stress,
@@ -42,10 +41,11 @@ def compare(device: str = "cuda:0") -> None:
             index * 0.25,
             0.25,
             work,
-            start=index == 0,
-            tangent_mode=2,
         )
-        trial = sw.epcha_trial(PROPS, strain, batch, stress, state, work, device=device)
+        native = sim.umat(  # ty: ignore[missing-attribute]  # Native extension export.
+            *args, start=index == 0, tangent_mode=2
+        )
+        trial = sw.umat(*args, start=index == 0, tangent_mode=2, device=device)
         for field, reference in zip(trial[:3], native[:3], strict=True):
             np.testing.assert_allclose(field, reference, rtol=1e-9, atol=1e-9)
 

@@ -56,13 +56,14 @@ def _unsupported_option(options: dict[str, object]) -> str | None:
 
 
 LINEAR_LAWS = frozenset({"ELISO", "ZENER_closed", "PRONK_closed"})
-_PROPERTY_COUNTS = {"EPICP": 6, "ELISO": 3, "ZENER_closed": 7}
+SOLID_LAWS = LINEAR_LAWS | {"EPICP", "EPCHA"}
+_PROPERTY_COUNTS = {"EPICP": 6, "EPCHA": 10, "ELISO": 3, "ZENER_closed": 7}
 
 
 def _unsupported_material(
     name: str, props: np.ndarray, temp: np.ndarray | None, count: int
 ) -> str | None:
-    if name != "EPICP" and name not in LINEAR_LAWS:
+    if name not in SOLID_LAWS:
         return f"no Warp UMAT for {name}"
     size = _PROPERTY_COUNTS.get(name, props.size)
     if (
@@ -122,6 +123,9 @@ def umat(
     stress, state and work must be zero. The returned stress, state, work and
     tangent are trial values. The Warp path never edits the input history.
 
+    EPCHA differentiates the cutting-plane update at fixed history. Its
+    tangent may be nonsymmetric and differs from Simcoon 2.7.1's approximation.
+
     With fallback="simcoon", unsupported calls issue a warning and run the
     original UMAT, including its in-place behavior for reduced states.
     Device and numerical errors always propagate.
@@ -171,6 +175,19 @@ def umat(
         )
 
     # Load Warp only after dispatch, so a Simcoon fallback needs no device.
+    if umat_name == "EPCHA":
+        from .chaboche import epcha_trial  # ruff: ignore[import-outside-top-level]
+
+        stress, state, work, tangent = epcha_trial(
+            props.ravel(), etot, Detot, sigma, statev, Wm, device=device
+        )
+        return (
+            np.asfortranarray(stress),
+            np.asfortranarray(state),
+            np.asfortranarray(work),
+            np.asfortranarray(tangent),
+        )
+
     if umat_name in LINEAR_LAWS:
         from .viscoelastic import linear_trial  # ruff: ignore[import-outside-top-level]
 

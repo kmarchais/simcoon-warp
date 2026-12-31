@@ -206,3 +206,35 @@ def test_viscoelastic_history_and_time_step_guards() -> None:
     batch["props"][3] = 2
     with pytest.raises(ValueError, match="branch count"):
         sw.umat(**batch)
+
+
+def test_epcha_trial_history(device: str) -> None:
+    batch = _batch()
+    batch["umat_name"] = "EPCHA"
+    batch["props"] = np.array([
+        70000.0,
+        0.3,
+        0.0,
+        200.0,
+        100.0,
+        10.0,
+        5000.0,
+        50.0,
+        2000.0,
+        20.0,
+    ])
+    with pytest.raises(ValueError, match="state_old"):
+        sw.umat(**batch, device=device)
+    batch["statev"] = np.zeros((33, 7), order="F")
+    trial = sw.umat(**batch, device=device)
+    assert trial[1][1].max() > 0
+    for field in trial:
+        assert field.flags.f_contiguous
+    for key in ("sigma", "statev", "Wm"):
+        assert not batch[key].any()
+    batch["statev"][1, -1] = -1.0
+    with pytest.raises(ValueError, match="nonnegative"):
+        sw.umat(**batch, device=device, start=False)
+    batch["statev"][1, -1] = np.nan
+    with pytest.raises(ValueError, match="finite"):
+        sw.umat(**batch, device=device, start=False)

@@ -491,6 +491,9 @@ def epcha_trial(
     if not np.isfinite(parameters).all() or parameters[2] != 0.0:
         msg = "EPCHA requires 10 isothermal properties with alpha == 0"
         raise ValueError(msg)
+    if parameters[0] <= 0 or not -1 < parameters[1] < 0.5 or parameters[3] <= 0:
+        msg = "EPCHA requires valid elastic moduli and positive yield stress"
+        raise ValueError(msg)
     strain_shape = np.shape(strain_old)
     point_count = strain_shape[-1] if strain_shape else 0
     fields = [
@@ -503,6 +506,11 @@ def epcha_trial(
             ("work_old", work_old, 4),
         )
     ]
+    if not all(np.isfinite(field).all() for field in fields) or np.any(
+        fields[3][1] < 0
+    ):
+        msg = "EPCHA requires finite fields and nonnegative accumulated plastic strain"
+        raise ValueError(msg)
     inputs = [
         wp.array(field, dtype=Float64, device=device) for field in (parameters, *fields)
     ]

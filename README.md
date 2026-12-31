@@ -73,10 +73,11 @@ Keep the old arrays until the step succeeds. On acceptance, advance the total st
 | --- | ---: | --- |
 | `ELISO` | 1 | Young’s modulus, Poisson ratio, zero expansion |
 | `EPICP` | 8 | Elastic values, yield stress, hardening modulus and exponent 1 or 0.5 |
+| `EPCHA` | 33 | Elastic values, yield stress, Voce Q and b, then two (C, D) pairs |
 | `ZENER_closed` | 8 | Elastic values and one viscous branch |
 | `PRONK_closed` | 7 + 7 per branch | Elastic values, branch count and one parameter set per branch |
 
-Each branch takes Young’s modulus, Poisson ratio, bulk viscosity and shear viscosity. Use a positive time step for viscoelastic loading. At zero strain and zero history, a zero time step returns the instantaneous elastic tangent for initialization.
+Each viscoelastic branch takes Young’s modulus, Poisson ratio, bulk viscosity and shear viscosity. Use a positive time step for viscoelastic loading. At zero strain and zero history, a zero time step returns the instantaneous elastic tangent for initialization.
 
 ## Select an installed batch provider
 
@@ -139,7 +140,7 @@ uv run --no-project python -m examples.chaboche_tangent
 
 Simcoon 2.7.1 [documents the state coupling omitted by its cutting-plane tangent](https://github.com/3MAH/simcoon/blob/43dc4bdfdf41f4b94e0dff1c908ffa716686fc48/include/simcoon/Continuum_mechanics/Umat/tangent_assembly.hpp#L155-L163). With kinematic hardening, the backstress changes as the flow direction changes. The stress and history can agree even when the tangents differ.
 
-`sw.epcha_trial` differentiates the discrete return map. Its tangent can be nonsymmetric after a change of loading direction. The resident Fedoo solver uses the symmetric part for conjugate gradients. The general `sw.umat` adapter still rejects `EPCHA`.
+For `EPCHA`, `sw.umat` calls `sw.epcha_trial` to differentiate the discrete return map. Simcoon 2.7.1 approximates that derivative. The full Warp tangent can be nonsymmetric after a change of loading direction. The resident Fedoo solver uses the symmetric part for conjugate gradients. Use `EPCHA` for the default cutting-plane update. The adapter does not implement `EPCHA_closed`.
 
 ## Using Fedoo
 
