@@ -93,7 +93,7 @@ def step(  # ruff: ignore[too-many-parameters, too-many-positional-parameters, t
     prediction[0] = stiffness * (strain - plastic)  # ty: ignore[invalid-assignment]  # Writable in device code.
 
 
-def fit(*, cyclic: bool) -> float:
+def fit(*, cyclic: bool, history: list[float] | None = None) -> float:
     """Check all stress samples and the loss gradient before calibration."""
     target = observations(PROPS[3], cyclic=cyclic)
 
@@ -136,7 +136,16 @@ def fit(*, cyclic: bool) -> float:
         "dL/dY Warp %.9f, 3D difference %.9f", objective(start)[1][0], fd
     )
     np.testing.assert_allclose(objective(start)[1], fd, rtol=1.0e-6)
-    result = minimize(objective, start, jac=True, bounds=[(100.0, 300.0)])
+
+    # Exclude gradient checks and line-search probes from the history.
+    def accepted(x: np.ndarray) -> None:
+        if history is not None:
+            history.append(float(x[0]))
+
+    accepted(start)
+    result = minimize(
+        objective, start, jac=True, bounds=[(100.0, 300.0)], callback=accepted
+    )
     np.testing.assert_allclose(result.x, PROPS[3], atol=1.0e-4, rtol=0.0)
     np.testing.assert_allclose(np.sqrt(2 * result.fun), 0.0, atol=1.0e-4)
     return float(result.x[0])
