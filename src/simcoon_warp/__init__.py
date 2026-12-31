@@ -5,6 +5,7 @@ from __future__ import annotations
 from importlib import import_module
 from typing import TYPE_CHECKING
 
+from .adapter import SubsteppedChaboche as SubsteppedChaboche
 from .adapter import umat
 
 if TYPE_CHECKING:

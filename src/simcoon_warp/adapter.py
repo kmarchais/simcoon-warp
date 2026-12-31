@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import warnings
+from dataclasses import dataclass
 from importlib import import_module
 from typing import TYPE_CHECKING, Literal, cast
 
@@ -95,6 +96,16 @@ def _fixed_axes(rotation: np.ndarray, count: int) -> bool:
     )
 
 
+def _check_substeps(
+    umat_name: str, fallback: str, max_equivalent_increment: float | None
+) -> None:
+    if max_equivalent_increment is not None and (
+        umat_name != "EPCHA" or fallback != "raise"
+    ):
+        msg = "Local substeps require EPCHA without fallback"
+        raise ValueError(msg)
+
+
 def umat(
     umat_name: str,
     etot: np.ndarray,
@@ -113,6 +124,7 @@ def umat(
     start: bool | None = None,
     device: str = "cuda:0",
     fallback: Literal["raise", "simcoon"] = "raise",
+    max_equivalent_increment: float | None = None,
     **options: object,
 ) -> Trial:
     """Evaluate one Simcoon-format batch of small-strain material points.
@@ -130,6 +142,7 @@ def umat(
     original UMAT, including its in-place behavior for reduced states.
     Device and numerical errors always propagate.
     """
+    _check_substeps(umat_name, fallback, max_equivalent_increment)
     if fallback not in {"raise", "simcoon"}:
         msg = "fallback must be 'raise' or 'simcoon'"
         raise ValueError(msg)
@@ -179,7 +192,14 @@ def umat(
         from .chaboche import epcha_trial  # ruff: ignore[import-outside-top-level]
 
         stress, state, work, tangent = epcha_trial(
-            props.ravel(), etot, Detot, sigma, statev, Wm, device=device
+            props.ravel(),
+            etot,
+            Detot,
+            sigma,
+            statev,
+            Wm,
+            device=device,
+            max_equivalent_increment=max_equivalent_increment,
         )
         return (
             np.asfortranarray(stress),
@@ -219,3 +239,24 @@ def umat(
         exponent,
         device=device,
     )
+
+
+@dataclass(frozen=True)
+class SubsteppedChaboche:
+    """Limit the equivalent deviatoric strain per local EPCHA update."""
+
+    max_equivalent_increment: float
+
+    def __post_init__(self) -> None:
+        if (
+            not np.isfinite(self.max_equivalent_increment)
+            or self.max_equivalent_increment <= 0
+        ):
+            msg = "max_equivalent_increment must be finite and positive"
+            raise ValueError(msg)
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Trial:  # ruff: ignore[any-type]  # Forward the Simcoon UMAT signature.
+        """Evaluate the same EPCHA batch during initialization or CPU Newton."""
+        return umat(
+            *args, **kwargs, max_equivalent_increment=self.max_equivalent_increment
+        )

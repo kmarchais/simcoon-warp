@@ -142,11 +142,19 @@ Simcoon 2.7.1 [documents the state coupling omitted by its cutting-plane tangent
 
 For `EPCHA`, `sw.umat` calls `sw.epcha_trial` to differentiate the discrete return map. Simcoon 2.7.1 approximates that derivative. The full Warp tangent can be nonsymmetric after a change of loading direction. The resident Fedoo solver uses the symmetric part for conjugate gradients. Use `EPCHA` for the default cutting-plane update. The adapter does not implement `EPCHA_closed`.
 
+### Optional Chaboche substeps
+
+Pass `max_equivalent_increment=0.004` to `sw.epcha_trial` or `sw.umat` for small-strain `EPCHA`. The default takes one material update. With a limit, each point follows a straight strain path in pieces of equivalent deviatoric strain up to that length. The final piece takes the remainder. More than 128 pieces raises an error.
+
+The batch accumulates work and differentiates the whole path, including the moving substep boundaries. The limit controls strain, not stress error. Check global step refinement separately when the loading direction changes.
+
 ## Using Fedoo
 
 The [Fedoo plate and cube examples](https://github.com/kmarchais/fedoo-warp/blob/main/examples/simcoon_j2.py) combine `umat=sw.umat` with `increment_solver="wp_newton"`. Follow the [fedoo-warp installation instructions](https://github.com/kmarchais/fedoo-warp#nonlinear-static-problems) for the required Fedoo branch. Released Simcoon works unchanged.
 
 With the batch alone, each call returns arrays to Fedoo on the CPU. With the resident solver, Fedoo initializes the material through the batch, then the solver updates the material history on the GPU.
+
+For local substeps, replace `umat=sw.umat` with `umat=sw.SubsteppedChaboche(max_equivalent_increment=0.004)` in a 3D `EPCHA` model. Use matching plugin revisions. Fedoo still controls the global increments.
 
 ## Local checks
 

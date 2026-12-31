@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from functools import lru_cache
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import warp as wp
 
-from ._typing import kernel
 from ._validation import checked_field
 
 Float64 = wp.float64
+WorkVector: Any = wp.vec4d
 VoigtVector = wp.types.vector(6, Float64)
 VoigtMatrix = wp.types.matrix((6, 6), Float64)
 
@@ -24,26 +25,27 @@ else:
     Array3D = wp.array3d[Float64]
 
 
-def directional(
+def return_step(
     scalar: Callable[..., Any],
     vector: Callable[[], Any],
     sqrt: Callable[..., Any],
     exp: Callable[..., Any],
-    *,
-    split: bool = False,
 ) -> Callable[..., Any]:
-    r"""Integrate once with a unit seed in one engineering strain component.
+    """Advance the state and a directional derivative from the preceding substep."""
 
-    With shifted deviator s and q = sqrt(3 s:s / 2), the flow is n = 3s/(2q).
-    Each correction changes both backstrains according to
-    :math:`d\alpha_i=(n-\gamma_i\alpha_i)\,dp`. The two compilers follow
-    the same stopping rule and differentiate at fixed committed history.
-    Solve the Fischer-Burmeister residual sqrt(f² + z²) + f - z with
-    z = D Δp. Variables prefixed with d_ carry the strain derivative.
-    """
-    start = 11 if split else 8
-
-    def column(strain: Any, old_state: Any, point: int, props: Any, col: int):  # ruff: ignore[too-many-branches]  # One JIT loop keeps the return and derivative on the same branch.
+    def advance(  # ruff: ignore[too-many-branches]  # Keep the JIT return and derivative on the same branch.
+        strain: Any,
+        seed: Any,
+        props: Any,
+        eqp: Any,
+        plastic: Any,
+        first: Any,
+        second: Any,
+        prior_dp: Any,
+        d_plastic: Any,
+        d_first: Any,
+        d_second: Any,
+    ):
         zero = scalar(0.0)
         one = scalar(1.0)
         two = scalar(2.0)
@@ -51,22 +53,8 @@ def directional(
         third = one / three
         shear = props[0] / (two * (one + props[1]))
         lame = two * shear * props[1] / (one - two * props[1])
-        eqp = old_state[1, point]
         increment = scalar(0.0)
         d_increment = scalar(0.0)
-        plastic = vector()
-        first = vector()
-        second = vector()
-        seed = vector()
-        seed[col] = one
-        for i in range(6):
-            if not split:
-                plastic[i] = old_state[i + 2, point]
-            first[i] = old_state[i + start, point]
-            second[i] = old_state[i + start + 6, point]
-        d_plastic = vector()
-        d_first = vector()
-        d_second = vector()
         flow = vector()
         d_flow = vector()
         stress = vector()
@@ -116,9 +104,9 @@ def directional(
             inv_mises = one / mises
             d_mises = scalar(1.5) * projection * inv_mises
             hardening = props[4] * props[5] * decay
-            d_excess = d_mises - hardening * d_increment
+            d_excess = d_mises - hardening * (prior_dp + d_increment)
             modulus = three * shear + hardening
-            d_modulus = -props[5] * hardening * d_increment
+            d_modulus = -props[5] * hardening * (prior_dp + d_increment)
             for i in range(6):
                 weight = one if i < 3 else scalar(0.5)
                 scale = scalar(1.5) / weight
@@ -191,7 +179,87 @@ def directional(
             d_stress[i] = coefficient * (seed[i] - d_plastic[i]) + (
                 lame * d_trace if i < 3 else zero
             )
-        return converged == 1, stress, eqp, plastic, first, second, d_stress, increment
+        return (
+            converged == 1,
+            stress,
+            eqp,
+            plastic,
+            first,
+            second,
+            d_stress,
+            increment,
+            prior_dp + d_increment,
+            d_plastic,
+            d_first,
+            d_second,
+        )
+
+    return advance
+
+
+def directional(
+    scalar: Callable[..., Any],
+    vector: Callable[[], Any],
+    sqrt: Callable[..., Any],
+    exp: Callable[..., Any],
+    *,
+    split: bool = False,
+    step: Callable[..., Any] | None = None,
+) -> Callable[..., Any]:
+    r"""Integrate once with a unit seed in one engineering strain component.
+
+    With shifted deviator s and q = sqrt(3 s:s / 2), the flow is n = 3s/(2q).
+    Each correction changes both backstrains according to
+    :math:`d\alpha_i=(n-\gamma_i\alpha_i)\,dp`. The two compilers follow
+    the same stopping rule and differentiate at fixed committed history.
+    Solve the Fischer-Burmeister residual sqrt(f² + z²) + f - z with
+    z = D Δp. Variables prefixed with d_ carry the strain derivative.
+    """
+    advance = step if step is not None else return_step(scalar, vector, sqrt, exp)
+    start = 11 if split else 8
+
+    def column(strain: Any, old_state: Any, point: int, props: Any, col: int):
+        eqp = old_state[1, point]
+        plastic = vector()
+        first = vector()
+        second = vector()
+        seed = vector()
+        seed[col] = scalar(1.0)
+        for i in range(6):
+            if not split:
+                plastic[i] = old_state[i + 2, point]
+            first[i] = old_state[i + start, point]
+            second[i] = old_state[i + start + 6, point]
+        d_plastic = vector()
+        d_first = vector()
+        d_second = vector()
+        (
+            ok,
+            stress,
+            eqp,
+            plastic,
+            first,
+            second,
+            derivative,
+            increment,
+            _dp,
+            _dep,
+            _da,
+            _db,
+        ) = advance(
+            strain,
+            seed,
+            props,
+            eqp,
+            plastic,
+            first,
+            second,
+            scalar(0.0),
+            d_plastic,
+            d_first,
+            d_second,
+        )
+        return ok, stress, eqp, plastic, first, second, derivative, increment
 
     return column
 
@@ -239,7 +307,8 @@ def return_map(
 
 # The first directional solve also gives the primal state. Plastic points
 # require only five further directions. Elastic points use the closed form.
-_column = wp.func(directional(Float64, VoigtVector, wp.sqrt, wp.exp))
+_advance = wp.func(return_step(Float64, VoigtVector, wp.sqrt, wp.exp))
+_column = wp.func(directional(Float64, VoigtVector, wp.sqrt, wp.exp, step=_advance))
 _integrate = wp.func(return_map(Float64, VoigtMatrix, _column))
 _Properties = wp.types.vector(10, Float64)
 _History = wp.types.matrix((20, 1), Float64)
@@ -430,42 +499,185 @@ def epcha_point(
     )
 
 
-@kernel
-def _epcha_batch_kernel(
+@wp.func
+def substepped_point(
     props: Array1D,
-    strain_old: Array2D,
-    delta_strain: Array2D,
-    previous_stress: Array2D,
+    initial_strain: VoigtVector,
+    increment: VoigtVector,
+    initial_stress: VoigtVector,
     previous_state: Array2D,
-    previous_work: Array2D,
-    stress: Array2D,
     state: Array2D,
-    work: Array2D,
-    tangents: Array3D,
+    point: int,
     symmetrize: int,
-    failure_flag: wp.array[wp.int32],
-) -> None:
-    point = int(wp.tid())  # ty: ignore[invalid-argument-type]  # 1D launch.
-    success, value, point_tangent, increments = epcha_point(
-        props,
-        load_voigt(strain_old, 0, point),
-        load_voigt(delta_strain, 0, point),
-        load_voigt(previous_stress, 0, point),
-        previous_state,
-        state,
-        point,
-        symmetrize,
-    )
-    if success == 0:
-        wp.atomic_max(failure_flag, 0, 1)  # ty: ignore[invalid-argument-type]
-        return
-    for k in range(4):
-        work[k, point] = previous_work[k, point] + increments[k]
-    for k in range(6):
-        stress[k, point] = value[k]
+):
+    r"""Limit equivalent deviatoric strain per cutting-plane update.
+
+    The last property holds the strain limit. Each full substep ends at
+    t = k * limit / length. Differentiate t and the entire local history,
+    keeping the last endpoint at t = 1. Substep count changes at multiples
+    of the limit. The final short step vanishes continuously there.
+    """
+    one = Float64(1.0)
+    third = one / Float64(3.0)
+    mean = (increment[0] + increment[1] + increment[2]) * third
+    gradient = VoigtVector()
+    length2 = Float64(0.0)
     for i in range(6):
-        for j in range(6):
-            tangents[i, j, point] = point_tangent[i, j]
+        component = increment[i] - mean if i < 3 else increment[i]
+        weight = Float64(2.0) if i < 3 else one
+        gradient[i] = weight * third * component
+        length2 += component * gradient[i]
+    limit = props[10]
+    length = wp.sqrt(length2)
+    if not wp.isfinite(length) or length > Float64(128.0) * limit:
+        return 0, VoigtVector(), VoigtMatrix(), wp.vec4d()
+    count = wp.max(1, int(wp.ceil(length / limit)))
+    tangent = VoigtMatrix()
+    result = VoigtVector()
+    work = WorkVector()
+    col = int(0)  # ruff: ignore[unnecessary-cast-to-int, unnecessary-literal-constructor]  # Mutable Warp loop counter prevents six unrolled return maps.
+    while col < 6:
+        eqp = previous_state[1, point]
+        plastic = load_voigt(previous_state, 2, point)
+        first = load_voigt(previous_state, 8, point)
+        second = load_voigt(previous_state, 14, point)
+        dp = Float64(0.0)
+        dep = VoigtVector()
+        da = VoigtVector()
+        db = VoigtVector()
+        previous = Float64(0.0)
+        stress = VoigtVector(initial_stress)
+        for k in range(count):
+            t = one
+            seed = VoigtVector()
+            if k + 1 < count:
+                t = Float64(k + 1) * limit / length
+                seed = increment * (-t * gradient[col] / length2)
+            seed[col] = seed[col] + t
+            (
+                ok,
+                value,
+                p_new,
+                ep_new,
+                a_new,
+                b_new,
+                slope,
+                _step,
+                dp_new,
+                dep_new,
+                da_new,
+                db_new,
+            ) = _advance(
+                initial_strain + t * increment,
+                seed,
+                props,
+                eqp,
+                plastic,
+                first,
+                second,
+                dp,
+                dep,
+                da,
+                db,
+            )
+            if not ok:
+                return 0, VoigtVector(), VoigtMatrix(), wp.vec4d()
+            if col == 0:
+                total, elastic, stored, loss = epcha_work_increments(
+                    props[4],
+                    props[5],
+                    props[6],
+                    props[8],
+                    (t - previous) * increment,
+                    stress,
+                    value,
+                    eqp,
+                    p_new,
+                    plastic,
+                    ep_new,
+                    first,
+                    a_new,
+                    second,
+                    b_new,
+                )
+                work[0] += total
+                work[1] += elastic
+                work[2] += stored
+                work[3] += loss
+                previous = t
+                stress = value
+            eqp = p_new
+            plastic = ep_new
+            first = a_new
+            second = b_new
+            dp = dp_new
+            dep = dep_new
+            da = da_new
+            db = db_new
+            if k + 1 == count:
+                for i in range(6):
+                    tangent[i, col] = slope[i]
+        if col == 0:
+            result = stress
+            state[0, point] = previous_state[0, point]
+            state[1, point] = eqp
+            for i in range(6):
+                state[i + 2, point] = plastic[i]
+                state[i + 8, point] = first[i]
+                state[i + 14, point] = second[i]
+            for i in range(20, 33):
+                state[i, point] = previous_state[i, point]
+        col += 1
+    return 1, result, _project(tangent, symmetrize), work
+
+
+@lru_cache(maxsize=2)
+def _batch_kernel(*, substep: bool) -> wp.Kernel:
+    """Compile the selected update only, without an unused Warp adjoint."""
+    update = substepped_point if substep else epcha_point
+    compile_kernel = cast(
+        "Callable[[Callable[..., None]], wp.Kernel]",
+        wp.kernel(module="unique", enable_backward=False),
+    )
+
+    @compile_kernel
+    def _epcha_batch_kernel(
+        props: Array1D,
+        strain_old: Array2D,
+        delta_strain: Array2D,
+        previous_stress: Array2D,
+        previous_state: Array2D,
+        previous_work: Array2D,
+        stress: Array2D,
+        state: Array2D,
+        work: Array2D,
+        tangents: Array3D,
+        symmetrize: int,
+        failure_flag: wp.array[wp.int32],
+    ) -> None:
+        point = int(wp.tid())  # ty: ignore[invalid-argument-type]  # 1D launch.
+        success, value, point_tangent, increments = update(
+            props,
+            load_voigt(strain_old, 0, point),
+            load_voigt(delta_strain, 0, point),
+            load_voigt(previous_stress, 0, point),
+            previous_state,
+            state,
+            point,
+            symmetrize,
+        )
+        if success == 0:
+            wp.atomic_max(failure_flag, 0, 1)  # ty: ignore[invalid-argument-type]
+            return
+        for k in range(4):
+            work[k, point] = previous_work[k, point] + increments[k]
+        for k in range(6):
+            stress[k, point] = value[k]
+        for i in range(6):
+            for j in range(6):
+                tangents[i, j, point] = point_tangent[i, j]
+
+    return _epcha_batch_kernel
 
 
 def epcha_trial(
@@ -476,6 +688,7 @@ def epcha_trial(
     state_old: np.ndarray,
     work_old: np.ndarray,
     *,
+    max_equivalent_increment: float | None = None,
     symmetrize: bool = False,
     device: str = "cuda:0",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -486,6 +699,12 @@ def epcha_trial(
     have no factor of two. The trial uses the supplied strain increment and
     leaves the input history unchanged. Set ``symmetrize`` only for solvers
     that need a symmetric approximation to the consistent tangent.
+
+    With a positive ``max_equivalent_increment``, divide each straight strain
+    path into at most 128 updates of length
+    :math:`\sqrt{2\,\mathrm{dev}(\Delta\varepsilon):\mathrm{dev}(\Delta\varepsilon)/3}`
+    bounded by that limit. The tangent includes all substeps. The default
+    takes one update per point.
     """
     parameters = checked_field("props", props, (10,))
     if not np.isfinite(parameters).all() or parameters[2] != 0.0:
@@ -494,6 +713,11 @@ def epcha_trial(
     if parameters[0] <= 0 or not -1 < parameters[1] < 0.5 or parameters[3] <= 0:
         msg = "EPCHA requires valid elastic moduli and positive yield stress"
         raise ValueError(msg)
+    if max_equivalent_increment is not None:
+        if not np.isfinite(max_equivalent_increment) or max_equivalent_increment <= 0:
+            msg = "max_equivalent_increment must be finite and positive"
+            raise ValueError(msg)
+        parameters = np.append(parameters, float(max_equivalent_increment))
     strain_shape = np.shape(strain_old)
     point_count = strain_shape[-1] if strain_shape else 0
     fields = [
@@ -520,13 +744,13 @@ def epcha_trial(
     ]
     failure_flag = wp.zeros(1, dtype=wp.int32, device=device)
     wp.launch(
-        _epcha_batch_kernel,
+        _batch_kernel(substep=max_equivalent_increment is not None),
         point_count,
         inputs=[*inputs, *outputs, int(symmetrize), failure_flag],
         device=device,
     )
     if int(failure_flag.numpy()[0]):
-        msg = "EPCHA return map failed to converge"
+        msg = "EPCHA return map failed to converge or exceeded 128 substeps"
         raise RuntimeError(msg)
     stress, state, work, tangent = outputs
     return stress.numpy(), state.numpy(), work.numpy(), tangent.numpy()
