@@ -7,6 +7,18 @@ uv venv --python 3.12
 uv pip install "simcoon==2.7.1" "simcoon-warp @ git+https://github.com/kmarchais/simcoon-warp.git@main"
 ```
 
+## Material examples
+
+Run from the simcoon-warp checkout after installation. Both examples use CUDA and double precision.
+
+- [Elastic shear](examples/elastic_shear.py) checks shear stress against Hooke's law at 4,097 points.
+- [Cyclic J2 plasticity](examples/cyclic_j2.py) compares stress, state, work and tangent with CPU Simcoon at each of four steps, including load reversal.
+
+```sh
+uv run --no-project python -m examples.elastic_shear
+uv run --no-project python -m examples.cyclic_j2
+```
+
 ## Switch one batch to Warp
 
 This example runs a 3D EPICP plasticity increment with the original Simcoon UMAT and the Warp extension. Pass one column per integration point and use engineering shear. Both calls return stress, state, work and the algorithmic tangent.
@@ -110,7 +122,9 @@ The Chaboche, neo-Hookean and viscoelastic kernels remain available to device so
 
 ## Using Fedoo
 
-Define your material with Fedoo's usual `fd.constitutivelaw.Simcoon`. Passing `umat=sw.umat` offloads each supported batch and transfers its results back to Fedoo. These transfers can outweigh the arithmetic saved. For a complete analysis, [select the Warp increment solver](https://github.com/kmarchais/fedoo-warp#nonlinear-static-problems) to keep the material history, assembly and linear solve on the device.
+The [Fedoo plate and cube examples](https://github.com/kmarchais/fedoo-warp/blob/main/examples/simcoon_j2.py) combine `umat=sw.umat` with `increment_solver="wp_newton"`. Follow the [fedoo-warp installation instructions](https://github.com/kmarchais/fedoo-warp#nonlinear-static-problems) for the required Fedoo branch. Released Simcoon works unchanged.
+
+With the batch alone, each call returns arrays to Fedoo on the CPU. With the resident solver, Fedoo initializes the EPICP material through the batch, then the solver updates the material history on the GPU.
 
 ## Local checks
 
