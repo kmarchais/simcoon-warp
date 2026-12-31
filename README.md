@@ -129,6 +129,18 @@ material points.
 
 The Chaboche, neo-Hookean and viscoelastic kernels remain available to device solvers. Existing named imports still work. These kernels have their own state and tangent conventions. The batch adapter does not dispatch arbitrary C++ UMATs.
 
+## Check the Chaboche tangent
+
+[Compare the EPCHA tangents](examples/chaboche_tangent.py) against centered differences of Simcoon's stress update. Each step perturbs all six strain components at fixed history. Only the unperturbed result advances the load path.
+
+```sh
+uv run --no-project python -m examples.chaboche_tangent
+```
+
+Simcoon 2.7.1 [documents the state coupling omitted by its cutting-plane tangent](https://github.com/3MAH/simcoon/blob/43dc4bdfdf41f4b94e0dff1c908ffa716686fc48/include/simcoon/Continuum_mechanics/Umat/tangent_assembly.hpp#L155-L163). With kinematic hardening, the backstress changes as the flow direction changes. The stress and history can agree even when the tangents differ.
+
+`sw.epcha_trial` differentiates the discrete return map. Its tangent can be nonsymmetric after a change of loading direction. The resident Fedoo solver uses the symmetric part for conjugate gradients. The general `sw.umat` adapter still rejects `EPCHA`.
+
 ## Using Fedoo
 
 The [Fedoo plate and cube examples](https://github.com/kmarchais/fedoo-warp/blob/main/examples/simcoon_j2.py) combine `umat=sw.umat` with `increment_solver="wp_newton"`. Follow the [fedoo-warp installation instructions](https://github.com/kmarchais/fedoo-warp#nonlinear-static-problems) for the required Fedoo branch. Released Simcoon works unchanged.
