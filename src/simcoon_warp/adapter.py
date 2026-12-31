@@ -55,16 +55,27 @@ def _unsupported_option(options: dict[str, object]) -> str | None:
     return None
 
 
+LINEAR_LAWS = frozenset({"ELISO", "ZENER_closed", "PRONK_closed"})
+_PROPERTY_COUNTS = {"EPICP": 6, "ELISO": 3, "ZENER_closed": 7}
+
+
 def _unsupported_material(
     name: str, props: np.ndarray, temp: np.ndarray | None, count: int
 ) -> str | None:
-    if name != "EPICP":
+    if name != "EPICP" and name not in LINEAR_LAWS:
         return f"no Warp UMAT for {name}"
-    if props.shape not in {(6,), (6, 1)} or np.iscomplexobj(props):
-        return "EPICP requires one homogeneous set of six real properties"
-    _, _, alpha, _, _, exponent = props.ravel()
-    if alpha or exponent not in {0.5, 1.0}:
-        return "EPICP requires zero thermal expansion and exponent 0.5 or 1"
+    size = _PROPERTY_COUNTS.get(name, props.size)
+    if (
+        props.shape not in {(size,), (size, 1)}
+        or np.iscomplexobj(props)
+        or size < _PROPERTY_COUNTS["ELISO"]
+    ):
+        return f"{name} requires one homogeneous set of real properties"
+    values = props.ravel()
+    if values[2]:
+        return f"{name} requires zero thermal expansion"
+    if name == "EPICP" and values[-1] not in {0.5, 1.0}:
+        return "EPICP requires exponent 0.5 or 1"
     if temp is not None and (np.size(temp) not in {1, count} or np.any(temp)):
         return "only zero reference temperature is supported"
     return None
@@ -103,7 +114,7 @@ def umat(
     fallback: Literal["raise", "simcoon"] = "raise",
     **options: object,
 ) -> Trial:
-    """Evaluate one Simcoon-format batch of small-strain EPICP points.
+    """Evaluate one Simcoon-format batch of small-strain material points.
 
     Pass the usual Simcoon inputs through temp and any further options by
     keyword. Each column holds one point. Use empty deformation gradients,
@@ -160,6 +171,21 @@ def umat(
         )
 
     # Load Warp only after dispatch, so a Simcoon fallback needs no device.
+    if umat_name in LINEAR_LAWS:
+        from .viscoelastic import linear_trial  # ruff: ignore[import-outside-top-level]
+
+        return linear_trial(
+            umat_name,
+            props.ravel(),
+            etot,
+            Detot,
+            sigma,
+            statev,
+            Wm,
+            dtime,
+            device=device,
+        )
+
     from .batch import solid_umat  # ruff: ignore[import-outside-top-level]
 
     young, poisson, _, strength, hardening, exponent = props.ravel()

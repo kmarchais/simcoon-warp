@@ -63,11 +63,20 @@ Keep the old arrays until the step succeeds. On acceptance, advance the total st
 
 ### Supported calls
 
-- `sw.umat` accepts Simcoon's arguments through `temp` in the same order. Pass later options by keyword. It currently accelerates homogeneous small-strain EPICP in 3D with fixed axes, zero temperature and thermal expansion, hardening exponent 1 or 0.5, and `tangent_mode=2`.
+- `sw.umat` accepts Simcoon's arguments through `temp` in the same order. Pass later options by keyword. Use homogeneous small-strain properties in 3D with fixed axes, zero temperature and thermal expansion, and `tangent_mode=2`.
 - Pass empty deformation gradients and identity rotations. Broadcasting one identity as above saves memory and avoids scanning a separate matrix per point. A full rotation array is checked at every point.
 - Initialize with zero stress, state and work. With `start=None`, Simcoon 2.7 infers initialization at times up to 1e-9. Set `start=False` explicitly when continuing from a nonzero history at time zero.
 - Unsupported calls raise by default. With `fallback="simcoon"`, the plugin warns and forwards the call to Simcoon, including any in-place updates that Simcoon normally makes. Warp execution failures propagate.
 - The square-root hardening tangent can differ from Simcoon 2.7.1 near first yield. Warp evaluates the slope at the updated plastic strain.
+
+| UMAT | State rows | Parameters |
+| --- | ---: | --- |
+| `ELISO` | 1 | Young’s modulus, Poisson ratio, zero expansion |
+| `EPICP` | 8 | Elastic values, yield stress, hardening modulus and exponent 1 or 0.5 |
+| `ZENER_closed` | 8 | Elastic values and one viscous branch |
+| `PRONK_closed` | 7 + 7 per branch | Elastic values, branch count and one parameter set per branch |
+
+Each branch takes Young’s modulus, Poisson ratio, bulk viscosity and shear viscosity. Use a positive time step for viscoelastic loading. At zero strain and zero history, a zero time step returns the instantaneous elastic tangent for initialization.
 
 ## Select an installed batch provider
 
@@ -124,7 +133,7 @@ The Chaboche, neo-Hookean and viscoelastic kernels remain available to device so
 
 The [Fedoo plate and cube examples](https://github.com/kmarchais/fedoo-warp/blob/main/examples/simcoon_j2.py) combine `umat=sw.umat` with `increment_solver="wp_newton"`. Follow the [fedoo-warp installation instructions](https://github.com/kmarchais/fedoo-warp#nonlinear-static-problems) for the required Fedoo branch. Released Simcoon works unchanged.
 
-With the batch alone, each call returns arrays to Fedoo on the CPU. With the resident solver, Fedoo initializes the EPICP material through the batch, then the solver updates the material history on the GPU.
+With the batch alone, each call returns arrays to Fedoo on the CPU. With the resident solver, Fedoo initializes the material through the batch, then the solver updates the material history on the GPU.
 
 ## Local checks
 

@@ -103,6 +103,7 @@ def test_fallback_is_explicit_and_preserves_simcoon_arguments() -> None:
     batch["umat_name"] = "ELISO"
     batch["statev"] = batch["statev"][:1].copy()
     batch["props"] = batch["props"][:3]
+    batch["props"][2] = 1e-5  # Thermal expansion requires native Simcoon.
     with pytest.raises(NotImplementedError, match="ELISO"):
         sw.umat(**batch)
     expected = sim.umat(**batch, ndi=3, start=True)
@@ -154,3 +155,54 @@ def test_late_rotation_and_malformed_history() -> None:
     batch["statev"][1] = -1.0
     with pytest.raises(ValueError, match="negative"):
         sw.umat(**batch, start=False, fallback="simcoon")
+
+
+@pytest.mark.parametrize(
+    ("name", "rows", "extra"),
+    [
+        ("ELISO", 1, []),
+        ("ZENER_closed", 8, [1000, 0.25, 200, 100]),
+        ("PRONK_closed", 21, [2, 1000, 0.25, 200, 100, 500, 0.2, 400, 250]),
+    ],
+)
+def test_linear_history(device: str, name: str, rows: int, extra: list[float]) -> None:
+    batch = _batch()
+    batch["umat_name"] = name
+    batch["props"] = np.array([3000.0, 0.3, 0.0, *extra])[:, None]
+    batch["statev"] = np.zeros((rows, 7), order="F")
+    direction = np.random.default_rng(42).normal(size=(6, 7)) * 0.003
+    for step, (dt, scale) in enumerate((
+        (0.0, 0.0),
+        (0.25, 1.0),
+        (0.5, 0.0),
+        (0.1, -1.5),
+    )):
+        batch["dtime"] = dt
+        batch["Detot"] = np.asfortranarray(direction * scale)
+        expected = sim.umat(**batch, start=step == 0, tangent_mode=2)
+        trial = sw.umat(**batch, start=step == 0, device=device)
+        for actual, ref in zip(trial, expected, strict=True):
+            np.testing.assert_allclose(actual, ref, rtol=1e-10, atol=1e-11)
+            assert actual.flags.f_contiguous
+        batch["time"] += dt
+        batch["etot"] += batch["Detot"]
+        batch["sigma"], batch["statev"], batch["Wm"], _ = trial
+
+
+def test_viscoelastic_history_and_time_step_guards() -> None:
+    batch = _batch()
+    batch["umat_name"] = "PRONK_closed"
+    batch["props"] = np.array([3000.0, 0.3, 0.0, 1, 1000, 0.25, 200, 100])
+    with pytest.raises(ValueError, match="state"):
+        sw.umat(**batch)
+    batch["statev"] = np.zeros((14, 7))
+    batch["dtime"] = 0.0
+    with pytest.raises(ValueError, match="zero initial"):
+        sw.umat(**batch)
+    batch["dtime"] = -0.5
+    with pytest.raises(ValueError, match="nonnegative"):
+        sw.umat(**batch)
+    batch["dtime"] = 0.25
+    batch["props"][3] = 2
+    with pytest.raises(ValueError, match="branch count"):
+        sw.umat(**batch)
